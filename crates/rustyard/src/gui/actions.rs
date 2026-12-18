@@ -27,6 +27,7 @@ impl Rustyard {
         }
         for (p, ..) in &jobs {
             self.busy.insert(p.id.clone(), label);
+            self.progress.remove(&p.id);
         }
         self.runs += 1;
         let run = self.runs;
@@ -45,7 +46,10 @@ impl Rustyard {
             let blocked = jobs.iter().any(|(.., t)| t.is_some()).then(replace::blocked).flatten();
             for (i, (plan, app, takeover)) in jobs.iter().enumerate() {
                 let mut last = None;
+                // The card shows bytes too, not only the progress window.
+                let mut card = throttled(&plan.id, |m| drop(tx.unbounded_send(m)));
                 let r = install::execute(plan, app, &host, &paths, false, &mut |p| {
+                    card(p.clone());
                     if let Some(s) = Step::from_progress(p, &mut last) {
                         step(i, s);
                     }
@@ -507,7 +511,7 @@ impl Rustyard {
                 self.syncing = false;
                 match r {
                     Ok(Some(i)) => {
-                        self.index = i;
+                        self.index = Arc::new(i);
                         self.refresh_updates();
                         self.plans.clear();
                         self.sync_status = "updated".into();
@@ -645,8 +649,11 @@ impl Rustyard {
             }
             Message::SystemTheme(mode) => self.system_dark = mode != Mode::Light,
             Message::Dismiss => self.notice = None,
+            Message::Progress(id, p) => {
+                self.progress.insert(id, p);
+            }
             Message::Window(op) => return chrome::apply(op),
-            Message::Icons(list) => self.icons.extend(list),
+            Message::Icons(list) => self.icons.extend(list.into_iter().map(|(url, h)| (url, Some(h)))),
         }
         Task::none()
     }
