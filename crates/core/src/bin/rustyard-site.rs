@@ -1111,11 +1111,11 @@ fn pages(index: &Index, icons: &Icons) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustyard_core::registry::BUNDLED;
+    use rustyard_core::registry::bundled;
 
     #[test]
     fn every_internal_link_has_a_page() {
-        let index = Index::parse(BUNDLED.as_bytes()).unwrap();
+        let index = Index::parse(bundled().as_bytes()).unwrap();
         let pages = pages(&index, &Icons::new());
         let paths: BTreeSet<&str> = pages.iter().map(|(p, _)| p.as_str()).collect();
         assert_eq!(paths.len(), pages.len(), "two pages share a path");
@@ -1137,7 +1137,7 @@ mod tests {
 
     #[test]
     fn logos_are_served_from_the_site() {
-        let index = Index::parse(BUNDLED.as_bytes()).unwrap();
+        let index = Index::parse(bundled().as_bytes()).unwrap();
         let app = index.apps.iter().find(|a| a.meta.icon.is_some()).unwrap();
         let url = app.meta.icon.clone().unwrap();
         let icons = Icons::from([(url.clone(), "/icons/abc.png".to_string())]);
@@ -1174,7 +1174,7 @@ mod tests {
 
     #[test]
     fn apps_have_a_download_and_no_commands() {
-        let index = Index::parse(BUNDLED.as_bytes()).unwrap();
+        let index = Index::parse(bundled().as_bytes()).unwrap();
         let app = index.app("rustdesk").unwrap();
         for p in Platform::TARGETS {
             assert!(download(app, p).is_some(), "RustDesk for {p}");
@@ -1193,7 +1193,7 @@ mod tests {
 
     #[test]
     fn pruned_assets_give_the_same_downloads() {
-        let index = Index::parse(BUNDLED.as_bytes()).unwrap();
+        let index = Index::parse(bundled().as_bytes()).unwrap();
         for app in &index.apps {
             let mut pruned = app.clone();
             assets::prune(&pruned.manifest, &mut pruned.meta.assets);
@@ -1205,7 +1205,7 @@ mod tests {
 
     #[test]
     fn app_pages_name_package_managers() {
-        let mut index = Index::parse(BUNDLED.as_bytes()).unwrap();
+        let mut index = Index::parse(bundled().as_bytes()).unwrap();
         let app = index.apps.iter_mut().find(|a| a.id() == "ripgrep").unwrap();
         app.manifest.packages = [("winget", "A.Rg"), ("homebrew", "rg-x"), ("homebrew-cask", "rg-y")]
             .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -1217,7 +1217,7 @@ mod tests {
 
     #[test]
     fn pages_answer_what_people_search_for() {
-        let mut index = Index::parse(BUNDLED.as_bytes()).unwrap();
+        let mut index = Index::parse(bundled().as_bytes()).unwrap();
         let app = index.apps.iter_mut().find(|a| a.id() == "rustdesk").unwrap();
         app.manifest.description = Some("🖥 Remote </script> desktop".into());
         let pages = pages(&index, &Icons::new());
@@ -1240,7 +1240,7 @@ mod tests {
 
     #[test]
     fn partial_rust_is_labelled_and_listed_apart() {
-        let mut index = Index::parse(BUNDLED.as_bytes()).unwrap();
+        let mut index = Index::parse(bundled().as_bytes()).unwrap();
         let app = index.apps.iter_mut().find(|a| a.id() == "rustdesk").unwrap();
         app.meta.partial_rust = true;
         app.meta.rust_percent = 44;
@@ -1270,7 +1270,7 @@ mod tests {
 
     #[test]
     fn text_from_repositories_cannot_become_markup() {
-        let mut index = Index::parse(BUNDLED.as_bytes()).unwrap();
+        let mut index = Index::parse(bundled().as_bytes()).unwrap();
         index.apps[0].manifest.description = Some("<script>alert(1)</script> \"x' & y".into());
         index.apps[0].meta.homepage = Some("javascript:alert(1)".into());
         for (path, html) in pages(&index, &Icons::new()) {

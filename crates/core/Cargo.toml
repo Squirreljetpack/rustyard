@@ -35,6 +35,9 @@ lzma-rust2 = { version = "0", default-features = false, features = ["std", "xz",
 # Same version and codecs as the GUI's, so a workspace build compiles it once.
 image = { version = "0.25", optional = true, default-features = false, features = ["png", "jpeg"] }
 
+[build-dependencies]
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+
 [target.'cfg(windows)'.dependencies]
 # Start menu shortcuts (IShellLink). Already in the tree through iced.
 windows = { version = "0.62", features = ["Win32_System_Com", "Win32_UI_Shell", "Win32_Storage_FileSystem"] }

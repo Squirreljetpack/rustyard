@@ -29,8 +29,23 @@ pub const LEGACY_URL: &str = "https://github.com/rustyardorg/rustyard/releases/d
 /// The largest index accepted, after decompression.
 const MAX_INDEX: u64 = 64 * 1024 * 1024;
 
-/// Snapshot of `registry/index.json` at build time.
-pub const BUNDLED: &str = include_str!("../../../registry/index.json");
+/// Snapshot of `registry/index.json` at build time, deflated by `build.rs`:
+/// it would otherwise be over half a megabyte of the binary.
+const BUNDLED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/index.json.deflate"));
+
+/// The snapshot's `generated_at`, kept apart so that a newer cached
+/// download is chosen without inflating the snapshot.
+const BUNDLED_GENERATED_AT: &str = include_str!(concat!(env!("OUT_DIR"), "/generated_at"));
+
+/// The snapshot of `registry/index.json` compiled into the binary.
+pub fn bundled() -> String {
+    use std::io::Read;
+    let mut json = String::new();
+    flate2::read::DeflateDecoder::new(BUNDLED)
+        .read_to_string(&mut json)
+        .expect("bundled registry index inflates");
+    json
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Index {
@@ -308,25 +323,16 @@ impl Index {
 /// snapshot compiled into the binary.
 ///
 /// Full parsing and validation is most of the start-up time, so the
-/// snapshot is only fully parsed when it is the one used: the cache, which
-/// is nearly always the newer one, is compared with its timestamp alone.
+/// snapshot is only inflated and parsed when it is the one used: the cache,
+/// which is nearly always the newer one, is compared with its timestamp.
 pub fn load(paths: &Paths) -> Index {
     let cached = std::fs::read(cache_file(paths))
         .ok()
         .and_then(|b| Index::parse(&b).ok());
     match cached {
-        Some(c) if generated_at(BUNDLED.as_bytes()).is_some_and(|b| c.generated_at >= b) => c,
-        _ => Index::parse(BUNDLED.as_bytes()).expect("bundled registry index is valid"),
+        Some(c) if c.generated_at.as_str() >= BUNDLED_GENERATED_AT => c,
+        _ => Index::parse(bundled().as_bytes()).expect("bundled registry index is valid"),
     }
-}
-
-/// An index's `generated_at` without building its applications.
-fn generated_at(bytes: &[u8]) -> Option<String> {
-    #[derive(Deserialize)]
-    struct Stamp {
-        generated_at: String,
-    }
-    serde_json::from_slice::<Stamp>(bytes).ok().map(|s| s.generated_at)
 }
 
 fn cache_file(paths: &Paths) -> std::path::PathBuf {
@@ -406,7 +412,8 @@ mod tests {
 
     #[test]
     fn bundled_index_is_valid() {
-        let index = Index::parse(BUNDLED.as_bytes()).unwrap();
+        let index = Index::parse(bundled().as_bytes()).unwrap();
+        assert_eq!(index.generated_at, BUNDLED_GENERATED_AT);
         assert!(!index.apps.is_empty());
         let mut ids: Vec<_> = index.apps.iter().map(|a| a.id()).collect();
         ids.sort();
@@ -422,7 +429,7 @@ mod tests {
 
     #[test]
     fn unofficial_reaches_clients_through_meta() {
-        let mut index = Index::parse(BUNDLED.as_bytes()).unwrap();
+        let mut index = Index::parse(bundled().as_bytes()).unwrap();
         let app = &mut index.apps[0];
         app.manifest.unofficial = Some("Instagram".into());
         app.meta.unofficial = Some("Instagram".into());
@@ -444,7 +451,7 @@ mod tests {
 
     #[test]
     fn blocks_reach_new_clients_and_older_ones_still_accept_the_index() {
-        let mut index = Index::parse(BUNDLED.as_bytes()).unwrap();
+        let mut index = Index::parse(bundled().as_bytes()).unwrap();
         index.blocked.push(Block {
             app: "foo".into(),
             versions: vec!["v1.4.0".into()],
@@ -536,7 +543,7 @@ mod tests {
 
     #[test]
     fn partial_rust_comes_last_and_is_left_out_of_old_indexes() {
-        let mut index = Index::parse(BUNDLED.as_bytes()).unwrap();
+        let mut index = Index::parse(bundled().as_bytes()).unwrap();
         let grep = index.incumbent("grep").unwrap().clone();
         let first = index.alternatives_for(&grep)[0].0.id().to_string();
         index
@@ -583,7 +590,7 @@ mod tests {
 
     /// The bundled index, made newer so a sync takes it.
     fn newer() -> (Index, Vec<u8>) {
-        let mut index = Index::parse(BUNDLED.as_bytes()).unwrap();
+        let mut index = Index::parse(bundled().as_bytes()).unwrap();
         index.generated_at = "2999-01-01T00:00:00Z".into();
         let json = serde_json::to_vec(&index).unwrap();
         (index, json)
@@ -600,7 +607,7 @@ mod tests {
     fn syncs_the_gzipped_index_and_its_etag() {
         let dir = crate::archive::tests::temp_dir("registry-gz");
         let paths = Paths::under(dir.clone());
-        let current = Index::parse(BUNDLED.as_bytes()).unwrap();
+        let current = Index::parse(bundled().as_bytes()).unwrap();
         let (index, json) = newer();
         let (url, server) = net::tests::serve(vec![
             respond("200 OK", "\"gz1\"", gzip(&json)),
@@ -625,7 +632,7 @@ mod tests {
     fn falls_back_to_the_uncompressed_index() {
         let dir = crate::archive::tests::temp_dir("registry-gz-404");
         let paths = Paths::under(dir.clone());
-        let current = Index::parse(BUNDLED.as_bytes()).unwrap();
+        let current = Index::parse(bundled().as_bytes()).unwrap();
         let (index, json) = newer();
         let (url, server) = net::tests::serve(vec![
             respond("404 Not Found", "\"x\"", Vec::new()),
@@ -665,7 +672,7 @@ mod tests {
         let dir = crate::archive::tests::temp_dir("registry-load");
         let paths = Paths::under(dir.clone());
         std::fs::create_dir_all(&paths.cache).unwrap();
-        let bundled = Index::parse(BUNDLED.as_bytes()).unwrap();
+        let bundled = Index::parse(bundled().as_bytes()).unwrap();
         assert_eq!(load(&paths), bundled, "no cache");
         let cached = |generated_at: &str| {
             let mut i = bundled.clone();

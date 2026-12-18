@@ -339,7 +339,7 @@ pub fn update(
 mod tests {
     use super::*;
     use crate::archive::tests::temp_dir;
-    use crate::registry::BUNDLED;
+    use crate::registry::bundled;
 
     fn release(version: &str, url: &str) -> Release {
         Release {
@@ -355,7 +355,7 @@ mod tests {
 
     #[test]
     fn offers_only_newer_versions() {
-        let mut index = Index::parse(BUNDLED.as_bytes()).unwrap();
+        let mut index = Index::parse(bundled().as_bytes()).unwrap();
         index.rustyard = Some(release("v0.4.0", "https://example.com/a.zip"));
         assert!(available(&index, "0.3.9").is_some());
         assert!(available(&index, "0.4.0").is_none());

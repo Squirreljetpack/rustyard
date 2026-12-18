@@ -724,13 +724,13 @@ fn truncate(s: &str, n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustyard_core::registry::BUNDLED;
+    use rustyard_core::registry::bundled;
 
     #[test]
     fn installed_id_accepts_what_install_accepts() {
         let dir = std::env::temp_dir().join(format!("rustyard-test-installed-id-{}", std::process::id()));
         let paths = Paths::under(dir.clone());
-        let index = Index::parse(BUNDLED.as_bytes()).unwrap();
+        let index = Index::parse(bundled().as_bytes()).unwrap();
         let id = |name| installed_id(&paths, &index, name, Os::Linux);
         // `rustyard install rg` installs ripgrep, so `uninstall rg` must find it.
         assert_eq!(id("rg"), "ripgrep");

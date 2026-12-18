@@ -887,11 +887,11 @@ fn is_program_from(json: &str, owner: &str, repo: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustyard_core::registry::BUNDLED;
+    use rustyard_core::registry::bundled;
 
     #[test]
     fn only_changed_manifests_are_looked_up() {
-        let previous = Index::parse(BUNDLED.as_bytes()).unwrap().apps;
+        let previous = Index::parse(bundled().as_bytes()).unwrap().apps;
         let mut manifests: Vec<_> = previous.iter().map(|a| a.manifest.clone()).collect();
         manifests[0].name.push('!');
         manifests[1].id = "new-app".into();
@@ -1311,7 +1311,7 @@ mod tests {
     fn pruned_assets_install_the_same_files() {
         use rustyard_core::config::Config;
         use rustyard_core::install::{Host, plan};
-        let full = Index::parse(BUNDLED.as_bytes()).unwrap();
+        let full = Index::parse(bundled().as_bytes()).unwrap();
         let mut pruned = full.clone();
         for a in &mut pruned.apps {
             assets::prune(&a.manifest, &mut a.meta.assets);
