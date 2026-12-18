@@ -155,6 +155,14 @@ impl Rustyard {
         }
     }
 
+    fn answer_star(&mut self) {
+        self.star_offer = None;
+        self.config.star_asked = true;
+        if let Err(e) = self.config.save(&self.paths) {
+            self.notify(format!("Could not save settings: {e}"), true);
+        }
+    }
+
     pub(super) fn notify(&mut self, msg: impl Into<String>, error: bool) {
         self.notice = Some((msg.into(), error));
     }
@@ -433,6 +441,14 @@ impl Rustyard {
                 notes,
             } => {
                 let total = results.len();
+                let first_new = results.iter().find_map(|(id, r)| {
+                    let r = r.as_ref().ok()?;
+                    let finished = !matches!(r.method, Method::Assisted { .. });
+                    (finished && self.receipt(id).is_none()).then(|| r.name.clone())
+                });
+                if !self.config.star_asked && self.star_offer.is_none() {
+                    self.star_offer = first_new;
+                }
                 let mut installed = Vec::new();
                 let mut failed = Vec::new();
                 for (id, r) in results {
@@ -592,6 +608,11 @@ impl Rustyard {
                 );
             }
             Message::SkipStartMenu => self.answer_start_menu(),
+            Message::StarRustyard => {
+                self.answer_star();
+                return self.update(Message::Url(REPO.to_string()));
+            }
+            Message::SkipStar => self.answer_star(),
             Message::UpdateSelf => return self.update_self(),
             Message::OwnProgress(p) => {
                 if let Some(run) = &mut self.own_run {

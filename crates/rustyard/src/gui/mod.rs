@@ -172,6 +172,8 @@ enum Message {
     StartMenu(bool),
     /// “Not now” to the offer on Discover.
     SkipStartMenu,
+    StarRustyard,
+    SkipStar,
     UpdateSelf,
     /// What the update of Rustyard is doing; `None` as time passes.
     OwnProgress(Option<install::Progress>),
@@ -249,6 +251,8 @@ struct Rustyard {
     runs: u64,
     /// The latest frame while a bar is moving.
     now: std::time::Instant,
+    /// The first app Rustyard installed, while the ask to star Rustyard is open.
+    star_offer: Option<String>,
 }
 
 const RECHECK: std::time::Duration = std::time::Duration::from_secs(60 * 60);
@@ -676,6 +680,7 @@ impl Rustyard {
             run: None,
             runs: 0,
             now: std::time::Instant::now(),
+            star_offer: None,
         };
         // One conditional request on start, and one an hour after that, keeps
         // the registry (and so update information) fresh; nothing else
@@ -818,6 +823,29 @@ impl Rustyard {
         self.managed.as_ref()
     }
 
+    fn star_ask(&self) -> Option<Element<'_, Message>> {
+        let name = self.star_offer.as_deref()?;
+        Some(panel(
+            row![
+                muted(format!(
+                    "Rustyard just installed {name}. If it saved you time, a star on GitHub helps more people find Rustyard."
+                ))
+                .size(13)
+                .width(FILL),
+                button(text("Not now").size(13))
+                    .padding([6, 14])
+                    .style(style::secondary)
+                    .on_press(Message::SkipStar),
+                button(text("★ Star Rustyard").size(13).font(style::SEMIBOLD))
+                    .padding([6, 14])
+                    .style(style::primary)
+                    .on_press(Message::StarRustyard),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        ))
+    }
+
     fn view(&self) -> Element<'_, Message> {
         let content = match &self.detail {
             Some(id) => self.detail_view(id),
@@ -829,6 +857,10 @@ impl Rustyard {
                 Page::Settings => self.settings(),
                 Page::Port => self.port_view(),
             },
+        };
+        let content = match self.star_ask() {
+            Some(ask) => column![ask, content].spacing(16).into(),
+            None => content,
         };
         let main = smooth::smooth(
             scrollable(
@@ -955,6 +987,54 @@ mod tests {
         });
         let _ = app.update(Message::Synced(Ok(Some(index))));
         assert_eq!(app.own_release().unwrap().version, "v999.0.0");
+    }
+
+    fn receipt(id: &str) -> Receipt {
+        Receipt {
+            id: id.into(),
+            name: id.into(),
+            version: "1".into(),
+            method: Method::Managed {
+                format: rustyard_core::assets::Format::Zip,
+            },
+            source: String::new(),
+            verification: Verification::Unverified,
+            installed_at: 0,
+            files: Vec::new(),
+            executables: Vec::new(),
+            launch: None,
+            gui: false,
+            replaces: Vec::new(),
+            copies: Default::default(),
+            sha256: None,
+        }
+    }
+
+    fn installed(id: &str) -> Message {
+        Message::Done {
+            run: 0,
+            update: false,
+            installs: vec![(id.into(), Ok(receipt(id)))],
+            notes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn asks_for_a_star_once_after_the_first_new_app() {
+        let mut app = opened();
+        app.config.star_asked = false;
+        app.receipts = vec![receipt("bat")];
+        let _ = app.update(installed("bat"));
+        assert!(app.star_offer.is_none(), "an update is not a first install");
+
+        let _ = app.update(installed("ripgrep"));
+        assert_eq!(app.star_offer.as_deref(), Some("ripgrep"));
+        let _ = app.update(Message::SkipStar);
+        assert!(app.star_offer.is_none() && app.config.star_asked);
+        assert!(Config::load(&app.paths).star_asked);
+
+        let _ = app.update(installed("fd"));
+        assert!(app.star_offer.is_none());
     }
 
     #[test]
