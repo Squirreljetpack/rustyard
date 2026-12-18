@@ -1232,7 +1232,7 @@ fn card_replacing(app: &App, old: &[String], direct: bool) -> String {
         .unwrap_or_default();
     // site.js swaps the struck names for the one a search matched.
     format!(
-        r#"<a class="card" href="/apps/{id}/" data-id="{id}" data-stars="{n}" data-updated="{updated}" data-name="{sort}" data-os="{os}" data-category="{cat}"><span class="card-top">{tile}{category}</span><span class="what">{struck}{old}</s><strong>{name}{flag}</strong><span class="about">{about}</span></span><span class="meta">{stars}{when}</span></a>
+        r#"<a class="card" href="/apps/{id}/" data-id="{id}" data-stars="{n}" data-updated="{updated}" data-name="{sort}" data-os="{os}" data-category="{cat}"><span class="card-top">{tile}{stars}</span><span class="what">{struck}{old}</s><strong>{name}{flag}</strong><span class="about">{about}</span></span><span class="meta">{category}{when}</span></a>
 "#,
         id = esc(app.id()),
         n = app.meta.stars,
