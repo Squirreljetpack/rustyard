@@ -770,6 +770,10 @@ fn build(dir: &Path, out: &Path, previous: Option<&Path>, full: bool) -> Result<
             version: r.tag_name.clone(),
             assets: r.assets(),
         });
+    // After `reconcile`, so changes are compared with every file of the fresh release.
+    for a in &mut apps {
+        assets::prune(&a.manifest, &mut a.meta.assets);
+    }
     apps.sort_by(|a, b| a.manifest.id.cmp(&b.manifest.id));
     let index = Index {
         schema: SCHEMA,
@@ -1292,6 +1296,59 @@ mod tests {
     fn an_app_blocked_as_a_whole_is_left_out() {
         let policy = Policy::parse("[[block]]\napp = \"two\"\nreason = \"x\"\ndate = \"2026-12-17\"\n").unwrap();
         assert_eq!(ids(&without_blocked(manifests("blocked"), &policy)), ["one", "three"]);
+    }
+
+    /// The index's size in bytes, raw and compressed with gzip -9.
+    fn sizes(index: &Index) -> (usize, usize) {
+        use std::io::Write;
+        let json = serde_json::to_string(index).unwrap();
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        gz.write_all(json.as_bytes()).unwrap();
+        (json.len(), gz.finish().unwrap().len())
+    }
+
+    #[test]
+    fn pruned_assets_install_the_same_files() {
+        use rustyard_core::config::Config;
+        use rustyard_core::install::{Host, plan};
+        let full = Index::parse(BUNDLED.as_bytes()).unwrap();
+        let mut pruned = full.clone();
+        for a in &mut pruned.apps {
+            assets::prune(&a.manifest, &mut a.meta.assets);
+        }
+        let config = Config {
+            use_package_managers: false,
+            ..Config::default()
+        };
+        for (before, after) in full.apps.iter().zip(&pruned.apps) {
+            let id = before.id();
+            // An empty list sends clients to the GitHub API.
+            assert_eq!(after.meta.assets.is_empty(), before.meta.assets.is_empty(), "{id}");
+            if before.meta.latest_version.is_none() || before.meta.assets.is_empty() {
+                continue;
+            }
+            for platform in Platform::TARGETS {
+                for (dpkg, rpm) in [(false, false), (true, false), (false, true), (true, true)] {
+                    let host = Host {
+                        platform,
+                        managers: Vec::new(),
+                        dpkg,
+                        rpm,
+                    };
+                    let run = |app| plan(app, &host, &config, &full.blocked).map_err(|e| e.to_string());
+                    assert_eq!(run(after), run(before), "{id} on {platform}, dpkg {dpkg}, rpm {rpm}");
+                }
+            }
+        }
+        let (raw, gz) = sizes(&full);
+        let (pruned_raw, pruned_gz) = sizes(&pruned);
+        let count = |i: &Index| i.apps.iter().map(|a| a.meta.assets.len()).sum::<usize>();
+        println!(
+            "assets {} -> {}, index {raw} -> {pruned_raw} bytes, gzip -9 {gz} -> {pruned_gz} bytes",
+            count(&full),
+            count(&pruned)
+        );
+        assert!(pruned_raw * 10 < raw * 6, "{raw} -> {pruned_raw}");
     }
 
     #[test]

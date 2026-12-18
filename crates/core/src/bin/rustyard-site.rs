@@ -6,7 +6,7 @@
 //!
 //!   rustyard-site <index.json> <out-dir>
 
-use rustyard_core::assets::{self, Filter, Format, Resolution};
+use rustyard_core::assets::{self, Filter, Resolution};
 use rustyard_core::manifest::{Kind, Relation, Source};
 use rustyard_core::platform::{Arch, Os, Platform};
 use rustyard_core::registry::{App, Incumbent, Index, normalize};
@@ -518,12 +518,9 @@ fn download(app: &App, platform: Platform) -> Option<String> {
             Source::Package(_) => None,
         };
     }
-    let easy: &[Format] = match platform.os {
-        Os::Windows => &[Format::Installer, Format::Msi],
-        Os::Macos => &[Format::Dmg, Format::Pkg],
-        Os::Linux => &[Format::AppImage],
-    };
-    easy.iter()
+    // `assets::prune` keeps what these queries pick in the index.
+    assets::site_formats(platform.os)
+        .iter()
         .find_map(|f| {
             pick(Filter {
                 format: Some(*f),
@@ -1037,6 +1034,18 @@ mod tests {
                 !path.starts_with("apps/") || html.contains("class=\"downloads\""),
                 "{path}"
             );
+        }
+    }
+
+    #[test]
+    fn pruned_assets_give_the_same_downloads() {
+        let index = Index::parse(BUNDLED.as_bytes()).unwrap();
+        for app in &index.apps {
+            let mut pruned = app.clone();
+            assets::prune(&pruned.manifest, &mut pruned.meta.assets);
+            for p in Platform::TARGETS {
+                assert_eq!(download(&pruned, p), download(app, p), "{} on {p}", app.id());
+            }
         }
     }
 

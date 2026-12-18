@@ -6,9 +6,11 @@
 //! picks exactly one best asset or reports why it cannot. It never guesses
 //! an architecture or OS that the asset name does not state.
 
+use crate::manifest::{Manifest, Source};
 use crate::platform::{Arch, Os, Platform};
 use crate::wildcard;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Asset {
@@ -468,6 +470,82 @@ pub fn signature_for<'a>(assets: &'a [Asset], asset_name: &str) -> Option<&'a As
             .iter()
             .any(|ext| n == format!("{lower}{ext}"))
     })
+}
+
+/// Formats the website offers first on `os`, because they open with a double
+/// click. Used by `download` in the rustyard-site tool.
+pub fn site_formats(os: Os) -> &'static [Format] {
+    match os {
+        Os::Windows => &[Format::Installer, Format::Msi],
+        Os::Macos => &[Format::Dmg, Format::Pkg],
+        Os::Linux => &[Format::AppImage],
+    }
+}
+
+/// Reduce a release's assets to those a client or the website can use: what
+/// [`resolve`] picks, or finds ambiguous, on every target with every filter
+/// they pass, plus the checksum and signature file each pick is checked with.
+/// Selection on the result is the same as on the full list, because the
+/// winner, its ties and the first checksum and signature file stay, in order.
+/// The digests of checksum and signature files are dropped: nothing reads them.
+/// An empty list would make clients ask the GitHub API for the release, so one
+/// asset stays when nothing is selected.
+pub fn prune(manifest: &Manifest, assets: &mut Vec<Asset>) {
+    let mut picked: BTreeSet<&str> = BTreeSet::new();
+    let mut side: BTreeSet<&str> = BTreeSet::new();
+    for platform in Platform::TARGETS {
+        let mut filters = Vec::new();
+        match manifest.install.get(&platform.os).map(|o| (o, o.source())) {
+            Some((o, Ok(Source::Release(format)))) => filters.push(Filter {
+                pattern: o.asset_pattern.as_deref(),
+                arches: &o.arches,
+                format,
+                ..Filter::default()
+            }),
+            // A fixed URL, a package manager or an invalid override: no asset.
+            Some(_) => {}
+            None => {
+                filters.push(Filter::default());
+                filters.extend(site_formats(platform.os).iter().map(|&f| Filter {
+                    format: Some(f),
+                    ..Filter::default()
+                }));
+            }
+        }
+        // Clients allow .deb and .rpm according to the tools the host has.
+        let filters = filters.into_iter().flat_map(|f| {
+            [(false, false), (true, false), (false, true), (true, true)].map(|(allow_deb, allow_rpm)| Filter {
+                allow_deb,
+                allow_rpm,
+                ..f
+            })
+        });
+        for filter in filters {
+            match resolve(assets, platform, filter) {
+                Resolution::Selected { asset, .. } => {
+                    picked.insert(&asset.name);
+                    if let Some(c) = checksum_candidates(assets, &asset.name).first() {
+                        side.insert(&c.name);
+                    }
+                    if let Some(s) = signature_for(assets, &asset.name) {
+                        side.insert(&s.name);
+                    }
+                }
+                Resolution::Ambiguous(c) => picked.extend(c.iter().map(|a| a.name.as_str())),
+                Resolution::NoMatch(_) => {}
+            }
+        }
+    }
+    if picked.is_empty() && side.is_empty() {
+        assets.truncate(1);
+        return;
+    }
+    let side: BTreeSet<String> = side.difference(&picked).map(|s| s.to_string()).collect();
+    let picked: BTreeSet<String> = picked.into_iter().map(str::to_string).collect();
+    assets.retain(|a| picked.contains(&a.name) || side.contains(&a.name));
+    for a in assets.iter_mut().filter(|a| side.contains(&a.name)) {
+        a.digest = None;
+    }
 }
 
 /// Find the SHA-256 for `asset_name` in a checksum file's text. Accepts
