@@ -30,7 +30,9 @@ fn with_server_version(server: &str, version: &str) -> Result<String, String> {
     let mut replaced = false;
     let mut out = String::with_capacity(server.len());
     for line in server.split_inclusive('\n') {
-        let value = line.strip_prefix("  \"version\": \"").and_then(|rest| rest.split_once('"'));
+        let value = line
+            .strip_prefix("  \"version\": \"")
+            .and_then(|rest| rest.split_once('"'));
         if !replaced && let Some((_, after)) = value {
             out.push_str(&format!("  \"version\": \"{version}\"{after}"));
             replaced = true;
