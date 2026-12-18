@@ -210,7 +210,7 @@ impl Rustyard {
                 self.shown = PAGE;
                 self.detail = None;
             }
-            Message::More => self.shown = usize::MAX,
+            Message::More => self.shown = self.shown.saturating_add(PAGE),
             Message::Resized(w) => self.width = w,
             Message::AutoUpdate(id, on) => {
                 if on {
@@ -722,7 +722,7 @@ impl Rustyard {
                     Ok(m) | Err(m) => m,
                 })
             }
-            Message::SystemTheme(mode) => self.system_dark = mode != Mode::Light,
+            Message::SystemTheme(mode) => self.system_dark = Some(mode == Mode::Dark),
             Message::Dismiss => self.notice = None,
             Message::Progress(id, p) => {
                 self.progress.insert(id, p);

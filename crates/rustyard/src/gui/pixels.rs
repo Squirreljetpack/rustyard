@@ -202,9 +202,11 @@ pub struct Pixels {
     /// The radius of the card corners the strip sits in; cells outside them
     /// are left out.
     corner: f32,
-    /// Drawn on paper (a card) rather than on the page, which the faded
-    /// cells blend towards.
+    /// Drawn on a card rather than on the page, which the faded cells
+    /// blend towards.
     paper: bool,
+    /// How much of the ink shows, from 0 to 1; the rest is the ground.
+    strength: f32,
 }
 
 /// The dissolve along the top edge of a card.
@@ -215,6 +217,7 @@ pub fn dissolve(ink: Ink, seed: u32) -> Pixels {
         seed,
         corner: 0.0,
         paper: false,
+        strength: 1.0,
     }
 }
 
@@ -226,6 +229,7 @@ pub fn yard(seed: u32) -> Pixels {
         seed,
         corner: 0.0,
         paper: false,
+        strength: 1.0,
     }
 }
 
@@ -236,6 +240,20 @@ impl Pixels {
 
     pub fn on_paper(self) -> Self {
         Pixels { paper: true, ..self }
+    }
+
+    /// Cells of `size` pixels; 4 unless set.
+    pub fn cell(self, size: f32) -> Self {
+        Pixels { cell: size, ..self }
+    }
+
+    /// Shows `strength` of the ink over the ground, as the website's cards
+    /// fade their dissolve by how much of the app is Rust.
+    pub fn strength(self, strength: f32) -> Self {
+        Pixels {
+            strength: strength.clamp(0.0, 1.0),
+            ..self
+        }
     }
 
     fn rows(&self) -> u32 {
@@ -282,7 +300,7 @@ impl<M, R: iced::advanced::Renderer> Widget<M, Theme, R> for Pixels {
             return;
         }
         let page = if self.paper {
-            super::style::forge(theme).paper
+            super::style::forge(theme).card
         } else {
             theme.palette().background
         };
@@ -302,7 +320,7 @@ impl<M, R: iced::advanced::Renderer> Widget<M, Theme, R> for Pixels {
                 Art::Dissolve(ink) => dissolve_cell(ink, col, row, self.seed),
                 Art::Yard => yard_cell(&crates, col, row, self.seed),
             };
-            p.map(|p| p.color(page))
+            p.map(|p| mix(page, p.color(page), self.strength))
         };
         for row in 0..self.rows() {
             let mut col = 0;
@@ -338,6 +356,99 @@ impl<M, R: iced::advanced::Renderer> Widget<M, Theme, R> for Pixels {
 impl<'a, M: 'a, R: iced::advanced::Renderer + 'a> From<Pixels> for Element<'a, M, Theme, R> {
     fn from(p: Pixels) -> Self {
         Element::new(p)
+    }
+}
+
+/// A small pixel icon in the text colour, from rows of `#` and `.`.
+pub struct Glyph {
+    rows: &'static [&'static str],
+    cell: f32,
+}
+
+/// A sun, for the header's switch to the light theme.
+pub const SUN: &[&str] = &[
+    "....#....",
+    ".#.....#.",
+    "...###...",
+    "..#####..",
+    "#.#####.#",
+    "..#####..",
+    "...###...",
+    ".#.....#.",
+    "....#....",
+];
+
+/// A crescent moon, for the switch to the dark theme.
+pub const MOON: &[&str] = &[
+    "...###...",
+    "..##.....",
+    ".##......",
+    ".##......",
+    ".##......",
+    ".###....#",
+    "..######.",
+    "...####..",
+    ".........",
+];
+
+pub fn glyph(rows: &'static [&'static str], cell: f32) -> Glyph {
+    Glyph { rows, cell }
+}
+
+impl Glyph {
+    fn size(&self) -> Size {
+        let cols = self.rows.iter().map(|r| r.len()).max().unwrap_or(0);
+        Size::new(cols as f32 * self.cell, self.rows.len() as f32 * self.cell)
+    }
+}
+
+impl<M, R: iced::advanced::Renderer> Widget<M, Theme, R> for Glyph {
+    fn size(&self) -> Size<Length> {
+        let s = Glyph::size(self);
+        Size::new(Length::Fixed(s.width), Length::Fixed(s.height))
+    }
+
+    fn layout(&mut self, _tree: &mut Tree, _renderer: &R, limits: &layout::Limits) -> layout::Node {
+        let s = Glyph::size(self);
+        layout::atomic(limits, s.width, s.height)
+    }
+
+    fn draw(
+        &self,
+        _tree: &Tree,
+        renderer: &mut R,
+        _theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+    ) {
+        let b = layout.bounds();
+        for (y, line) in self.rows.iter().enumerate() {
+            for (x, c) in line.bytes().enumerate() {
+                if c != b'#' {
+                    continue;
+                }
+                renderer.fill_quad(
+                    renderer::Quad {
+                        bounds: Rectangle {
+                            x: b.x + x as f32 * self.cell,
+                            y: b.y + y as f32 * self.cell,
+                            width: self.cell,
+                            height: self.cell,
+                        },
+                        ..renderer::Quad::default()
+                    },
+                    style.text_color,
+                );
+            }
+        }
+    }
+}
+
+impl<'a, M: 'a, R: iced::advanced::Renderer + 'a> From<Glyph> for Element<'a, M, Theme, R> {
+    fn from(g: Glyph) -> Self {
+        Element::new(g)
     }
 }
 

@@ -5,13 +5,13 @@ mod alternatives;
 mod apps;
 mod chrome;
 mod dialog;
+mod header;
 mod icons;
 mod library;
 mod own;
 mod pixels;
 mod progress;
 mod settings;
-mod sidebar;
 mod smooth;
 mod style;
 mod takeover;
@@ -41,9 +41,9 @@ use style::Tone;
 use takeover::{Choice, Choices};
 
 const FILL: Length = Length::Fill;
-const SIDEBAR: f32 = 236.0;
-const PAGE_WIDTH: f32 = 872.0;
-const PAGE_MARGIN: f32 = 44.0;
+/// The website's widest column, 1200 px less its margins.
+const PAGE_WIDTH: f32 = 1136.0;
+const PAGE_MARGIN: f32 = 32.0;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub fn run() -> Result<(), String> {
@@ -55,7 +55,7 @@ pub fn run() -> Result<(), String> {
         )
         .title(|_: &Rustyard| "Rustyard".to_string())
         .default_font(style::UI)
-        .theme(Rustyard::theme)
+        .theme(Rustyard::window_theme)
         .subscription(Rustyard::subscription)
         .window(chrome::settings())
         .run()
@@ -222,7 +222,8 @@ struct Rustyard {
     query: String,
     /// The category Discover shows, or all.
     category: Option<String>,
-    system_dark: bool,
+    /// Whether the system is in dark mode, once it has said.
+    system_dark: Option<bool>,
     /// Applications with an operation in flight, and what it is.
     busy: HashMap<String, &'static str>,
     /// The latest progress of the operations in `busy`.
@@ -277,7 +278,7 @@ const RECHECK: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
 /// Discover results laid out at first. Keeps every frame (typing, scrolling,
 /// resizing, restoring the window) cheap however large the registry grows.
-const PAGE: usize = 20;
+const PAGE: usize = 24;
 
 fn work<T: Send + 'static>(
     f: impl FnOnce() -> T + Send + 'static,
@@ -749,7 +750,7 @@ impl Rustyard {
             detail: None,
             query: String::new(),
             category: None,
-            system_dark: true,
+            system_dark: None,
             busy: HashMap::new(),
             progress: HashMap::new(),
             plans: HashMap::new(),
@@ -807,13 +808,23 @@ impl Rustyard {
         ])
     }
 
-    fn theme(&self) -> Theme {
-        let dark = match self.config.theme {
+    fn dark(&self) -> Option<bool> {
+        match self.config.theme {
             ThemeChoice::System => self.system_dark,
-            ThemeChoice::Dark => true,
-            ThemeChoice::Light => false,
-        };
-        style::theme(dark)
+            ThemeChoice::Dark => Some(true),
+            ThemeChoice::Light => Some(false),
+        }
+    }
+
+    fn theme(&self) -> Theme {
+        style::theme(self.dark().unwrap_or(false))
+    }
+
+    /// `None` until the system reports light or dark, which comes a few frames
+    /// after the window opens, so iced draws those frames in its own theme of
+    /// the system's mode instead of a guess.
+    fn window_theme(&self) -> Option<Theme> {
+        self.dark().map(style::theme)
     }
 
     /// Load the index's logos that are not loaded or loading yet.
@@ -855,7 +866,7 @@ impl Rustyard {
 
     /// How wide the content column is in this window.
     fn page_width(&self) -> f32 {
-        (self.width - (SIDEBAR + 1.0) - 2.0 * PAGE_MARGIN).min(PAGE_WIDTH)
+        (self.width - 2.0 * PAGE_MARGIN).min(PAGE_WIDTH)
     }
 
     fn receipt(&self, id: &str) -> Option<&Receipt> {
@@ -974,17 +985,16 @@ impl Rustyard {
             scrollable(
                 container(container(content).max_width(PAGE_WIDTH))
                     .padding(iced::Padding {
-                        top: 12.0,
+                        top: 20.0,
                         right: PAGE_MARGIN,
-                        bottom: 56.0,
+                        bottom: 64.0,
                         left: PAGE_MARGIN,
                     })
                     .center_x(FILL),
             )
             .height(FILL),
         );
-        let divider = container(Space::new()).width(1).height(FILL).style(style::divider);
-        let body = row![self.sidebar(), divider, column![chrome::strip(true), main, bar]];
+        let body = column![self.header(), main, bar];
 
         let mut layers = stack![body].width(FILL).height(FILL);
         if let Some((msg, error)) = &self.notice {

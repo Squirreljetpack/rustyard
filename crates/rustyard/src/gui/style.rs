@@ -3,7 +3,7 @@
 //! orange (#FD5501) for the logo, stars and where you are.
 
 use iced::widget::{button, container, progress_bar, text_input};
-use iced::{Border, Color, Font, Shadow, Theme, Vector, color, font, theme::Palette};
+use iced::{Border, Color, Font, Shadow, Theme, Vector, color, font, gradient, theme::Palette};
 
 /// Geist and Geist Mono (SIL Open Font License, `assets/fonts/OFL.txt`),
 /// loaded at start so every system shows the same type.
@@ -28,8 +28,8 @@ pub const SEMIBOLD: Font = Font {
 
 /// Buttons and fields.
 pub const RADIUS: f32 = 9.0;
-/// Cards and panels; the app is denser than the website.
-pub const CARD_RADIUS: f32 = 12.0;
+/// Cards and panels, as on the website.
+pub const CARD_RADIUS: f32 = 18.0;
 
 /// The logo orange, the same in both themes: it is a mark, not text.
 pub const ORANGE: Color = color!(0xfd5501);
@@ -37,7 +37,10 @@ pub const ORANGE: Color = color!(0xfd5501);
 /// The colours of the theme the iced palette has no slot for.
 pub struct Forge {
     pub page: Color,
-    pub sidebar: Color,
+    /// The warm ground under the header, which fades into the page.
+    pub hero: Color,
+    /// The fill of a card on the page.
+    pub card: Color,
     /// White in the light theme: search, buttons, logos, panels.
     pub paper: Color,
     /// A row under the pointer.
@@ -69,14 +72,15 @@ pub fn forge(theme: &Theme) -> Forge {
     if theme.extended_palette().is_dark {
         Forge {
             page: color!(0x191816),
-            sidebar: color!(0x201f1c),
+            hero: color!(0x2a221c),
+            card: color!(0x201f1c),
             paper: color!(0x262522),
             hover: color!(0x2c2b27),
             chip: color!(0x2c2b27),
             line: color!(0x302e2a),
             soft: color!(0x292825),
             edge: color!(0x3b3934),
-            edge_hover: color!(0x4d4a44),
+            edge_hover: color!(0x4c4a44),
             body: color!(0xd2cdc3),
             meta: color!(0xa8a39a),
             accent: color!(0xf0814a),
@@ -89,13 +93,14 @@ pub fn forge(theme: &Theme) -> Forge {
     } else {
         Forge {
             page: color!(0xfaf9f5),
-            sidebar: color!(0xf3f0e7),
+            hero: color!(0xf2e4d4),
+            card: color!(0xfdfdfa),
             paper: color!(0xffffff),
             hover: color!(0xf4f2ea),
             chip: color!(0xefece3),
             line: color!(0xe2ddd0),
             soft: color!(0xefece3),
-            edge: color!(0xdcd6c8),
+            edge: color!(0xe8e6dc),
             edge_hover: color!(0xd3cebf),
             body: color!(0x4a4945),
             meta: color!(0x6b6a65),
@@ -173,8 +178,18 @@ fn soft_shadow(theme: &Theme, y: f32, blur: f32, strength: f32) -> Shadow {
     }
 }
 
-pub fn sidebar(theme: &Theme) -> container::Style {
-    container::background(forge(theme).sidebar)
+/// The header: the warm ground of the website's hero, fading into the page.
+pub fn header(theme: &Theme) -> container::Style {
+    let f = forge(theme);
+    container::Style {
+        background: Some(
+            gradient::Linear::new(std::f32::consts::PI)
+                .add_stop(0.0, f.hero)
+                .add_stop(1.0, f.page)
+                .into(),
+        ),
+        ..container::Style::default()
+    }
 }
 
 pub fn divider(theme: &Theme) -> container::Style {
@@ -186,13 +201,13 @@ pub fn rule(theme: &Theme) -> container::Style {
     container::background(forge(theme).soft)
 }
 
-/// A block on the page: paper with a hairline, no shadow.
+/// A block on the page: the card fill with an edge, no shadow.
 pub fn card(theme: &Theme) -> container::Style {
     let f = forge(theme);
     container::Style {
-        background: Some(f.paper.into()),
+        background: Some(f.card.into()),
         border: Border {
-            color: f.line,
+            color: f.edge,
             width: 1.0,
             radius: CARD_RADIUS.into(),
         },
@@ -404,7 +419,7 @@ pub fn chip(theme: &Theme) -> container::Style {
     }
 }
 
-/// How many updates wait, beside Updates in the sidebar.
+/// How many updates wait, beside Updates in the header.
 pub fn count(theme: &Theme) -> container::Style {
     let f = forge(theme);
     let dark = theme.extended_palette().is_dark;
@@ -447,18 +462,6 @@ pub fn frame(radius: f32) -> impl Fn(&Theme) -> container::Style {
             },
             ..container::Style::default()
         }
-    }
-}
-
-/// The orange mark beside the current page in the sidebar.
-pub fn marker(_: &Theme) -> container::Style {
-    container::Style {
-        background: Some(ORANGE.into()),
-        border: Border {
-            radius: 2.0.into(),
-            ..Border::default()
-        },
-        ..container::Style::default()
     }
 }
 
@@ -522,24 +525,67 @@ pub fn link(theme: &Theme, status: button::Status) -> button::Style {
     }
 }
 
-/// A card that is also a button: paper with a hairline, which darkens
-/// under the pointer.
+/// A card that is also a button, as the website's app cards: the card
+/// fill with an edge, which darkens under the pointer.
 pub fn swap(theme: &Theme, status: button::Status) -> button::Style {
     let f = forge(theme);
     button::Style {
-        background: Some(f.paper.into()),
+        background: Some(f.card.into()),
         text_color: theme.palette().text,
         border: Border {
-            color: if hovered(status) { f.edge_hover } else { f.line },
+            color: if hovered(status) { f.edge_hover } else { f.edge },
             width: 1.0,
             radius: CARD_RADIUS.into(),
         },
-        shadow: if hovered(status) {
-            soft_shadow(theme, 8.0, 22.0, 0.5)
-        } else {
-            Shadow::default()
-        },
         ..button::Style::default()
+    }
+}
+
+/// How closely an app replaces another, in an outlined box on its card.
+pub fn fit(theme: &Theme) -> container::Style {
+    let f = forge(theme);
+    container::Style {
+        background: Some(f.paper.into()),
+        border: Border {
+            color: f.edge,
+            width: 1.0,
+            radius: 7.0.into(),
+        },
+        ..container::Style::default()
+    }
+}
+
+/// A link of the header; the current page is underlined in orange.
+pub fn nav_link(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        let over = if theme.extended_palette().is_dark {
+            Color::from_rgba(1.0, 1.0, 1.0, 0.06)
+        } else {
+            Color::from_rgba8(60, 40, 20, 0.06)
+        };
+        button::Style {
+            background: (hovered(status) && !active).then(|| over.into()),
+            text_color: heading(theme),
+            border: Border {
+                radius: 999.0.into(),
+                ..Border::default()
+            },
+            ..button::Style::default()
+        }
+    }
+}
+
+/// The underline of the current page in the header.
+pub fn underline(_: &Theme) -> container::Style {
+    container::background(ORANGE)
+}
+
+/// A button of the header: as round as the website's.
+pub fn round(base: fn(&Theme, button::Status) -> button::Style) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        let mut s = base(theme, status);
+        s.border.radius = 999.0.into();
+        s
     }
 }
 
@@ -572,23 +618,6 @@ pub fn quiet(theme: &Theme, status: button::Status) -> button::Style {
             ..Border::default()
         },
         ..button::Style::default()
-    }
-}
-
-/// The "Oxidize your app" card at the foot of the sidebar.
-pub fn promo(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |theme, status| {
-        let f = forge(theme);
-        button::Style {
-            background: Some(if active || hovered(status) { f.paper } else { f.page }.into()),
-            text_color: theme.palette().text,
-            border: Border {
-                color: if active { f.edge } else { f.line },
-                width: 1.0,
-                radius: 11.0.into(),
-            },
-            ..button::Style::default()
-        }
     }
 }
 
@@ -683,38 +712,6 @@ pub fn filter(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style 
             plain(Some(f.hover), theme.palette().text, Some(f.edge_hover))
         } else {
             plain(Some(f.paper), f.body, Some(f.line))
-        }
-    }
-}
-
-/// A page in the sidebar; the current one is raised on paper.
-pub fn nav(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |theme, status| {
-        let f = forge(theme);
-        let over = Color {
-            a: if theme.extended_palette().is_dark { 0.05 } else { 0.06 },
-            ..theme.palette().text
-        };
-        button::Style {
-            background: if active {
-                Some(f.paper.into())
-            } else if hovered(status) {
-                Some(over.into())
-            } else {
-                None
-            },
-            text_color: if active { theme.palette().text } else { f.body },
-            border: Border {
-                color: if active { f.line } else { Color::TRANSPARENT },
-                width: 1.0,
-                radius: RADIUS.into(),
-            },
-            shadow: if active {
-                soft_shadow(theme, 1.0, 2.0, 0.25)
-            } else {
-                Shadow::default()
-            },
-            ..button::Style::default()
         }
     }
 }

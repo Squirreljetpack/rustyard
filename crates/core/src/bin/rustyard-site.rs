@@ -145,15 +145,15 @@ fn about_rustyard(index: &Index) -> String {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let (index, out, search) = match args.as_slice() {
+    let (index, out, web) = match args.as_slice() {
         [index, out] => (index, out, None),
-        [index, out, search] => (index, out, Some(Path::new(search))),
+        [index, out, web] => (index, out, Some(Path::new(web))),
         _ => {
-            eprintln!("usage: rustyard-site <index.json> <out-dir> [<site-search package dir>]");
+            eprintln!("usage: rustyard-site <index.json> <out-dir> [<site-web package dir>]");
             return ExitCode::FAILURE;
         }
     };
-    match build(Path::new(index), Path::new(out), search) {
+    match build(Path::new(index), Path::new(out), web) {
         Ok(n) => {
             println!("wrote {n} pages to {out}");
             ExitCode::SUCCESS
@@ -165,9 +165,9 @@ fn main() -> ExitCode {
     }
 }
 
-/// `search` is the folder `wasm-bindgen --out-name site-search` wrote the
-/// rustyard-site-search package to. Without it the front page has no search.
-fn build(index: &Path, out: &Path, search: Option<&Path>) -> rustyard_core::Result<usize> {
+/// `web` is the folder `cargo xtask site-web` wrote the site's browser code
+/// to (crates/site-web). Without it the pages run no script.
+fn build(index: &Path, out: &Path, web: Option<&Path>) -> rustyard_core::Result<usize> {
     let raw = std::fs::read(index)?;
     let mut index = Index::parse(&raw)?;
     for (path, bytes) in api_files(&index, &raw)? {
@@ -178,14 +178,16 @@ fn build(index: &Path, out: &Path, search: Option<&Path>) -> rustyard_core::Resu
     // After the API files, which keep the registry's own logo addresses.
     local_icons(&mut index, out);
     let mut pages = pages(&index);
-    if let Some(dir) = search {
-        let glue = std::fs::read(dir.join("site-search.js"))?;
-        let wasm = std::fs::read(dir.join("site-search_bg.wasm"))?;
-        let home = &mut pages[0].1;
-        *home = with_search(home, &glue, &wasm);
-        std::fs::write(out.join("site-search.js"), glue)?;
-        std::fs::write(out.join("site-search.wasm"), wasm)?;
+    let mut not_found = not_found();
+    let scripts = match web {
+        Some(dir) => Some([script(dir, out, "site")?, script(dir, out, "home")?]),
+        None => None,
+    };
+    for (i, (_, html)) in pages.iter_mut().enumerate() {
+        let tag = scripts.as_ref().map(|[site, home]| if i == 0 { home } else { site });
+        *html = with_script(html, tag.map(String::as_str));
     }
+    not_found = with_script(&not_found, scripts.as_ref().map(|[site, _]| site.as_str()));
     for (path, html) in &pages {
         let dir = out.join(path);
         std::fs::create_dir_all(&dir)?;
@@ -199,8 +201,7 @@ fn build(index: &Path, out: &Path, search: Option<&Path>) -> rustyard_core::Resu
     }
     map.push_str("</urlset>\n");
     let summary = llms(&index);
-    let not_found = not_found();
-    let files: [(&str, &[u8]); 10] = [
+    let files: [(&str, &[u8]); 8] = [
         ("llms.txt", summary.as_bytes()),
         ("sitemap.xml", map.as_bytes()),
         ("404.html", not_found.as_bytes()),
@@ -209,8 +210,6 @@ fn build(index: &Path, out: &Path, search: Option<&Path>) -> rustyard_core::Resu
             b"User-agent: *\nAllow: /\nSitemap: https://rustyard.store/sitemap.xml\n",
         ),
         ("style.css", stylesheet().as_bytes()),
-        ("site.js", SITE_JS),
-        ("theme.js", THEME_JS),
         ("logo.png", include_bytes!("../../../rustyard/assets/logo-256.png")),
         ("favicon.png", include_bytes!("../../../rustyard/assets/logo-64.png")),
         ("fonts/OFL.txt", include_bytes!("../../../../site/fonts/OFL.txt")),
@@ -228,9 +227,6 @@ const STYLE: &str = include_str!("../../../../site/style.css");
 const THEME_ICONS: &str = r#"<svg class="moon" viewBox="0 0 12 12" aria-hidden="true" shape-rendering="crispEdges"><path d="M4 0h4v1h-4zM2 1h3v1h-3zM1 2h3v1h-3zM1 3h2v1h-2zM0 4h3v1h-3zM0 5h3v1h-3zM0 6h3v1h-3zM0 7h3v1h-3zM1 8h3v1h-3zM10 8h1v1h-1zM1 9h4v1h-4zM8 9h3v1h-3zM2 10h8v1h-8zM4 11h4v1h-4z"/></svg><svg class="sun" viewBox="0 0 12 12" aria-hidden="true" shape-rendering="crispEdges"><path d="M5 0h2v1h-2zM1 1h1v1h-1zM5 1h2v1h-2zM10 1h1v1h-1zM2 2h1v1h-1zM9 2h1v1h-1zM4 3h4v1h-4zM3 4h6v1h-6zM0 5h2v1h-2zM3 5h6v1h-6zM10 5h2v1h-2zM0 6h2v1h-2zM3 6h6v1h-6zM10 6h2v1h-2zM3 7h6v1h-6zM4 8h4v1h-4zM2 9h1v1h-1zM9 9h1v1h-1zM1 10h1v1h-1zM5 10h2v1h-2zM10 10h1v1h-1zM5 11h2v1h-2z"/></svg>"#;
 /// `irm https://rustyard.store/install.ps1 | iex` installs Rustyard on Windows.
 const INSTALL_PS1: &[u8] = include_bytes!("../../../../site/install.ps1");
-
-const SITE_JS: &[u8] = include_bytes!("../../../../site/site.js");
-const THEME_JS: &[u8] = include_bytes!("../../../../site/theme.js");
 
 /// Fonts and pictures the pages and the stylesheet load, each served at a
 /// versioned address (see [`asset`]).
@@ -277,11 +273,71 @@ const FILES: [(&str, &[u8]); 14] = [
 /// the stylesheet a new address.
 fn stylesheet() -> &'static str {
     static CSS: LazyLock<String> = LazyLock::new(|| {
-        FILES.iter().fold(STYLE.to_string(), |css, (name, bytes)| {
+        device_dark(&FILES.iter().fold(STYLE.to_string(), |css, (name, bytes)| {
             css.replace(&format!("\"/{name}\""), &format!("\"{}\"", versioned(name, bytes)))
-        })
+        }))
     });
     &CSS
+}
+
+const PICKED_DARK: &str = r#":root[data-theme="dark"]"#;
+const DEVICE_DARK: &str = r#":root:not([data-theme="light"])"#;
+
+/// `css` with its dark rules once more, for a device in dark mode where the
+/// visitor has not picked light, so pages follow the device before their
+/// script runs and without it. style.css keeps writing them once.
+fn device_dark(css: &str) -> String {
+    let mut copies = String::new();
+    for (selectors, body) in top_level_rules(css) {
+        let dark: Vec<String> = selectors
+            .split(',')
+            .map(str::trim)
+            .filter(|s| s.contains(PICKED_DARK))
+            .map(|s| s.replace(PICKED_DARK, DEVICE_DARK))
+            .collect();
+        if !dark.is_empty() {
+            let _ = writeln!(copies, "  {} {{{body}}}", dark.join(", "));
+        }
+    }
+    format!("{css}\n@media (prefers-color-scheme: dark) {{\n{copies}}}\n")
+}
+
+/// The selectors and bodies of the rules outside any block; at-rules too.
+fn top_level_rules(css: &str) -> Vec<(&str, &str)> {
+    let bytes = css.as_bytes();
+    let (mut rules, mut depth, mut start, mut open, mut i) = (Vec::new(), 0, 0, 0, 0);
+    let skip_to = |from: usize, end: &str| css[from..].find(end).map_or(css.len(), |e| from + e + end.len());
+    while i < bytes.len() {
+        match bytes[i] {
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                i = skip_to(i + 2, "*/");
+                if depth == 0 {
+                    start = i;
+                }
+                continue;
+            }
+            q @ (b'"' | b'\'') => {
+                i = skip_to(i + 1, if q == b'"' { "\"" } else { "'" });
+                continue;
+            }
+            b'{' => {
+                if depth == 0 {
+                    open = i;
+                }
+                depth += 1;
+            }
+            b'}' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    rules.push((css[start..open].trim(), &css[open + 1..i]));
+                    start = i + 1;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    rules
 }
 
 /// The address of a stylesheet, script, font or picture, with a version
@@ -291,8 +347,6 @@ fn stylesheet() -> &'static str {
 fn asset(name: &str) -> String {
     let bytes = match name {
         "style.css" => stylesheet().as_bytes(),
-        "site.js" => SITE_JS,
-        "theme.js" => THEME_JS,
         _ => match FILES.iter().find(|(n, _)| *n == name) {
             Some((_, bytes)) => bytes,
             None => panic!("no asset named {name}"),
@@ -307,21 +361,39 @@ fn versioned(name: &str, bytes: &[u8]) -> String {
     format!("/{name}?v={version}")
 }
 
-/// Points the front page's search data at the search's WebAssembly, which
-/// site.js loads.
-fn with_search(home: &str, glue: &[u8], wasm: &[u8]) -> String {
-    home.replacen(
-        SEARCH_DATA,
-        &format!(
-            r#"<script type="application/json" id="search-data" data-glue="{}" data-wasm="{}">"#,
-            versioned("site-search.js", glue),
-            versioned("site-search.wasm", wasm)
-        ),
-        1,
-    )
-}
+/// Where [`layout`] puts the page's script, which [`with_script`] fills in.
+const SCRIPT_SLOT: &str = "<!-- script -->\n";
 
 const SEARCH_DATA: &str = r#"<script type="application/json" id="search-data">"#;
+
+fn with_script(page: &str, tag: Option<&str>) -> String {
+    page.replacen(SCRIPT_SLOT, tag.unwrap_or_default(), 1)
+}
+
+/// Copies the `name` build of crates/site-web from `dir` to the site, and
+/// returns the tag that loads it. wasm-bindgen's loader (`--target web`)
+/// only exports a start function, so a call to it is added at the end, with
+/// the module's versioned address: the page itself carries no script.
+fn script(dir: &Path, out: &Path, name: &str) -> rustyard_core::Result<String> {
+    let wasm = std::fs::read(dir.join(format!("{name}_bg.wasm")))?;
+    let wasm_at = versioned(&format!("{name}.wasm"), &wasm);
+    let glue = String::from_utf8(std::fs::read(dir.join(format!("{name}.js")))?)
+        .map_err(|e| rustyard_core::Error::new(format!("{name}.js: {e}")))?;
+    let glue = starting(&glue, &wasm_at)?;
+    std::fs::write(out.join(format!("{name}.wasm")), &wasm)?;
+    std::fs::write(out.join(format!("{name}.js")), &glue)?;
+    Ok(format!(
+        "<script type=\"module\" src=\"{}\"></script>\n",
+        versioned(&format!("{name}.js"), glue.as_bytes())
+    ))
+}
+
+fn starting(glue: &str, wasm_at: &str) -> rustyard_core::Result<String> {
+    if !glue.contains("__wbg_init as default") {
+        rustyard_core::bail!("wasm-bindgen's loader no longer exports __wbg_init: update rustyard-site");
+    }
+    Ok(format!("{glue}\n__wbg_init({{ module_or_path: \"{wasm_at}\" }});\n"))
+}
 
 fn not_found() -> String {
     layout(
@@ -491,7 +563,7 @@ fn updated_at(app: &App) -> Option<&str> {
         .filter(|d| short_date(d).is_some())
 }
 
-/// A date site.js rewrites as "3 days ago"; the plain date without it.
+/// A date the site's script (crates/site-web) rewrites as "3 days ago"; the plain date without it.
 fn time(date: &str) -> String {
     format!(
         r#"<time datetime="{}" data-rel>{}</time>"#,
@@ -1166,7 +1238,7 @@ fn layout(title: &str, description: &str, path: &str, body: &str) -> String {
         .map(|n| format!(r#"<span class="st" aria-hidden="true">★</span> {} · "#, stars(n)))
         .unwrap_or_default();
     let authors = credits::names();
-    let (style, script, theme) = (asset("style.css"), asset("site.js"), asset("theme.js"));
+    let style = asset("style.css");
     let (regular, semibold) = (asset("fonts/Geist-Regular.woff2"), asset("fonts/Geist-SemiBold.woff2"));
     let wordmark = asset("art/wordmark.svg");
     let section = path.split('/').next().unwrap_or_default();
@@ -1201,9 +1273,7 @@ fn layout(title: &str, description: &str, path: &str, body: &str) -> String {
 <link rel="preload" href="{regular}" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="{semibold}" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="{style}">
-<script src="{theme}"></script>
-<script src="{script}" defer></script>
-</head>
+{SCRIPT_SLOT}</head>
 <body{home_class}>
 <a class="skip" href="#main">Skip to content</a>
 <header class="top">
@@ -1326,7 +1396,7 @@ fn card_version(tag: &str) -> String {
 }
 
 /// A card that names `old` as what the app is for, with how closely it
-/// replaces them. site.js swaps the names in `<s>` for the one a search
+/// replaces them. crates/site-web swaps the names in `<s>` for the one a search
 /// matched and marks it partial or not, and the stylesheet shows the Direct
 /// or Partial badge to match.
 fn card_replacing(app: &App, old: &[String], direct: bool) -> String {
@@ -1367,7 +1437,7 @@ fn fit_badges() -> &'static str {
     r#"<span class="fit direct" title="Same job, same way of working."><span class="mark" aria-hidden="true"></span>Direct</span><span class="fit partial" title="Overlaps, but works differently."><span class="mark" aria-hidden="true"></span>Partial</span>"#
 }
 
-/// What the front page's search reads (crates/site-search): registry/index.json
+/// What the front page's search reads (crates/site-web): registry/index.json
 /// cut down to the fields `search::search` uses and those an [`Index`] needs, in
 /// the index's order. `<` is escaped so that no text can end the script element.
 fn search_data(index: &Index) -> String {
@@ -1908,7 +1978,7 @@ fn system_name(p: Platform) -> &'static str {
     }
 }
 
-/// Download buttons. site.js keeps the visitor's own as the one big button
+/// Download buttons. crates/site-web keeps the visitor's own as the one big button
 /// and makes the rest small links; without it they are all buttons.
 fn download_buttons(found: &[(Platform, String)]) -> String {
     let mut out = String::from("<div class=\"downloads\">\n");
@@ -1960,7 +2030,7 @@ fn buttons(app: &App) -> String {
 }
 
 /// A link to the repository, where the visitor stars it. Outside
-/// `.downloads`, which site.js empties down to one button.
+/// `.downloads`, which crates/site-web empties down to one button.
 fn star(app: &App) -> String {
     let count = match app.meta.stars {
         0 => String::new(),
@@ -2530,29 +2600,76 @@ mod tests {
     }
 
     #[test]
-    fn stylesheets_and_scripts_are_addressed_by_their_contents() {
+    fn stylesheets_are_addressed_by_their_contents() {
         let index = Index::parse(bundled().as_bytes()).unwrap();
         let style = asset("style.css");
         assert!(style.starts_with("/style.css?v=") && style.len() == "/style.css?v=".len() + 10);
-        assert_ne!(asset("site.js"), asset("style.css"));
         let home = home(&index);
-        for a in ["style.css", "site.js"] {
-            assert!(home.contains(&format!("\"{}\"", asset(a))), "{a}");
-            assert!(!home.contains(&format!("\"/{a}\"")), "{a} without a version");
-        }
+        assert!(home.contains(&format!("\"{style}\"")));
+        assert!(!home.contains("\"/style.css\""), "style.css without a version");
         assert!(not_found().contains(&style));
     }
 
     #[test]
-    fn the_front_page_loads_the_search_by_its_contents() {
+    fn a_dark_device_gets_the_dark_rules_until_the_visitor_picks_light() {
+        let css = "/* a { } */ a { color: red; }\n:root[data-theme=\"dark\"] { --x: 1; }\n.b, :root[data-theme=\"dark\"] .c { d: \"}\"; }\n@media (x) { :root[data-theme=\"dark\"] .e { f: g; } }\n";
+        let out = device_dark(css);
+        let (kept, added) = out.split_at(css.len());
+        assert_eq!(kept, css);
+        assert_eq!(
+            added,
+            "\n@media (prefers-color-scheme: dark) {\n  :root:not([data-theme=\"light\"]) { --x: 1; }\n  :root:not([data-theme=\"light\"]) .c { d: \"}\"; }\n}\n"
+        );
+        let site = stylesheet();
+        let picked = site.matches(PICKED_DARK).count();
+        assert!(picked > 0, "the stylesheet has dark rules");
+        assert_eq!(
+            site.matches(DEVICE_DARK).count(),
+            picked,
+            "each dark rule once for the device"
+        );
+        assert!(site.contains(&format!(
+            r#"{DEVICE_DARK} .yard {{ background-image: url("{}"); }}"#,
+            asset("art/footer-night.svg")
+        )));
+    }
+
+    const GLUE: &str = "async function __wbg_init(m) {}\nexport { initSync, __wbg_init as default };\n";
+
+    #[test]
+    fn each_page_loads_its_build_of_the_site_code_by_its_contents() {
+        let dir = std::env::temp_dir().join(format!("rustyard-site-web-{}", std::process::id()));
+        let (web, out) = (dir.join("web"), dir.join("out"));
+        std::fs::create_dir_all(&web).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        for name in ["site", "home"] {
+            std::fs::write(web.join(format!("{name}.js")), GLUE).unwrap();
+            std::fs::write(web.join(format!("{name}_bg.wasm")), name).unwrap();
+        }
+        let tag = script(&web, &out, "home").unwrap();
+        let served = std::fs::read_to_string(out.join("home.js")).unwrap();
+        let wasm_at = versioned("home.wasm", b"home");
+        assert!(
+            served.ends_with(&format!("__wbg_init({{ module_or_path: \"{wasm_at}\" }});\n")),
+            "{served}"
+        );
+        assert_eq!(std::fs::read(out.join("home.wasm")).unwrap(), b"home");
+        let src = versioned("home.js", served.as_bytes());
+        assert_eq!(tag, format!("<script type=\"module\" src=\"{src}\"></script>\n"));
+        assert!(
+            starting("export default init;", &wasm_at).is_err(),
+            "a loader it cannot start"
+        );
+
         let index = Index::parse(bundled().as_bytes()).unwrap();
         let plain = home(&index);
-        assert!(!plain.contains("data-glue"), "no search without its files");
-        let home = with_search(&plain, b"glue", b"wasm");
-        let glue = format!("data-glue=\"{}\"", versioned("site-search.js", b"glue"));
-        let wasm = format!("data-wasm=\"{}\"", versioned("site-search.wasm", b"wasm"));
-        assert!(home.contains(&format!(r#"id="search-data" {glue} {wasm}>"#)), "{home}");
-        assert_ne!(with_search(&plain, b"glue", b"other"), home);
+        assert!(plain.contains(SCRIPT_SLOT));
+        assert!(
+            !with_script(&plain, None).contains("<script type=\"module\""),
+            "no script without the build"
+        );
+        assert!(with_script(&plain, Some(&tag)).contains(&tag));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -2778,7 +2895,7 @@ mod tests {
             let class = section.split("class=\"").nth(1).unwrap().split('"').next().unwrap();
             assert!(
                 class.split(' ').any(|c| c == "shelf"),
-                "site.js hides only shelves while the visitor types: {class}"
+                "crates/site-web hides only shelves while the visitor types: {class}"
             );
         }
         assert!(html.contains(&format!(r#"<p class="safe">{SAFETY}</p>"#)));
@@ -2836,10 +2953,7 @@ mod tests {
         let index = Index::parse(bundled().as_bytes()).unwrap();
         for (path, html) in pages(&index) {
             assert!(html.contains(&format!(r#"<p class="quiet">{PRIVACY}</p>"#)), "{path}");
-            assert!(
-                html.contains(&format!("<script src=\"{}\"></script>", asset("theme.js"))),
-                "{path} sets the theme before it draws"
-            );
+            assert!(html.contains(SCRIPT_SLOT), "{path} has a place for its script");
             assert!(html.contains(r#"<button class="theme-toggle" type="button""#), "{path}");
             assert!(
                 html.contains(r#"<span class="n"><span class="st" aria-hidden="true">★</span>"#),
@@ -2879,7 +2993,7 @@ mod tests {
             for src in html.split(" src=\"/").skip(1) {
                 let name = src.split(['"', '?']).next().unwrap();
                 let served = FILES.iter().any(|(n, _)| *n == name)
-                    || ["favicon.png", "logo.png", "site.js", "theme.js"].contains(&name)
+                    || ["favicon.png", "logo.png"].contains(&name)
                     || name.starts_with("icons/");
                 assert!(served, "{path} shows /{name}");
             }

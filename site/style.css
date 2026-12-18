@@ -95,7 +95,7 @@ code, pre, kbd { font-family: var(--mono); font-variant-ligatures: none; font-fe
 .theme-toggle:hover { border-color: var(--edge-hover); }
 
 /* Over the first 120px of scroll the header eases from a flat bar into a
-   floating pill; site.js sets --lift from 0 to 1 as the page scrolls. */
+   floating pill; crates/site-web sets --lift from 0 to 1 as the page scrolls. */
 @media (min-width: 821px) {
   body { background: linear-gradient(var(--hero-top), var(--hero-mid) 70%, var(--page)) top / 100% 78px no-repeat, var(--page); }
   body.home { background: linear-gradient(var(--hero-top), var(--hero-top)) top / 100% 78px no-repeat, var(--page); }

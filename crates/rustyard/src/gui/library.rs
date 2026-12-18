@@ -35,7 +35,7 @@ fn notice<'a>(
     });
     container(
         row![
-            container(Space::new()).width(7).height(7).style(style::marker),
+            container(Space::new()).width(7).height(7).style(style::underline),
             text(headline).size(13).font(style::SEMIBOLD),
             aside.map(|a| muted(a).size(13)),
             action.map(|a| container(a).padding(iced::Padding::ZERO.left(6))),

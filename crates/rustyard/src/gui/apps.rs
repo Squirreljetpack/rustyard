@@ -2,20 +2,74 @@ use super::*;
 use iced::widget::column;
 use pixels::Ink;
 
-/// A button of the column beside an app's name, as wide as the column.
-fn wide<'a>(label: impl text::IntoFragment<'a>, style: ButtonStyle, main: bool) -> iced::widget::Button<'a, Message> {
+/// A button of an app's page, as wide as its label.
+fn wide<'a>(label: impl text::IntoFragment<'a>, style: ButtonStyle) -> iced::widget::Button<'a, Message> {
     button(
         text(label)
-            .size(if main { 14.5 } else { 13.5 })
+            .size(14)
             .font(style::MEDIUM)
-            .width(FILL)
-            .align_x(Alignment::Center)
+            .height(FILL)
             .align_y(Alignment::Center),
     )
-    .width(FILL)
-    .height(if main { 40 } else { 36 })
-    .padding([0, 12])
+    .height(38)
+    .padding([0, 16])
     .style(style)
+}
+
+/// A card of the catalog is as tall as the website's with three lines of
+/// description; the name and what it replaces get a line each.
+const CARD_HEIGHT: f32 = 272.0;
+const CARD_MIN: f32 = 300.0;
+const GAP: f32 = 18.0;
+
+/// `s` cut to `n` characters, with an ellipsis where it was cut.
+fn clip(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        return s.to_string();
+    }
+    s.chars()
+        .take(n.saturating_sub(1))
+        .collect::<String>()
+        .trim_end()
+        .to_string()
+        + "…"
+}
+
+/// How strongly a card's pixel top shows: five steps by how much of the
+/// app's code is Rust, as on the website.
+fn rust_shade(percent: u8) -> f32 {
+    match percent {
+        95.. => 0.6,
+        85..=94 => 0.46,
+        70..=84 => 0.34,
+        50..=69 => 0.24,
+        _ => 0.15,
+    }
+}
+
+/// Cards in rows of `cols`, the last row filled out so every card keeps
+/// its width.
+fn grid<'a>(cards: Vec<Element<'a, Message>>, cols: usize) -> Element<'a, Message> {
+    let mut out = column![].spacing(GAP);
+    let mut cards = cards.into_iter().peekable();
+    while cards.peek().is_some() {
+        let mut r = row![].spacing(GAP);
+        for _ in 0..cols {
+            r = r.push(cards.next().unwrap_or_else(|| Space::new().width(FILL).into()));
+        }
+        out = out.push(r);
+    }
+    out.into()
+}
+
+/// "Direct" or "Partial" in an outlined box, as on a card of the website.
+fn fit_box<'a>(rel: Relation) -> Element<'a, Message> {
+    container(fit(rel))
+        .height(26)
+        .padding([0, 9])
+        .center_y(26)
+        .style(style::fit)
+        .into()
 }
 
 /// A fact about an app in a small box: its kind, its category.
@@ -75,86 +129,115 @@ impl Rustyard {
             .into()
     }
 
-    pub(super) fn platforms<'a>(&'a self, app: &'a App) -> Element<'a, Message> {
-        let here = self.host.platform.os;
-        let mut r = row![].spacing(12);
-        for os in Os::ALL {
-            let label = os.label();
-            r = r.push(if app.supports(os) {
-                if os == here {
-                    text(format!("{label} · this computer"))
-                        .size(13.5)
-                        .font(style::SEMIBOLD)
-                        .style(|t: &Theme| text::Style {
-                            color: Some(style::accent(t)),
-                        })
-                } else {
-                    muted(label).size(13.5)
-                }
-            } else {
-                faint(label).size(13.5)
-            });
-        }
-        r.wrap().into()
+    /// How many cards fit across the page, and how wide each is.
+    pub(super) fn columns(&self) -> (usize, f32) {
+        let page = self.page_width();
+        let cols = (((page + GAP) / (CARD_MIN + GAP)) as usize).clamp(1, 3);
+        (cols, (page - GAP * (cols - 1) as f32) / cols as f32)
     }
 
-    /// A row of the list of applications on Discover.
-    pub(super) fn card<'a>(&'a self, app: &'a App, replaces: Option<(String, Relation)>) -> Element<'a, Message> {
-        let replaces = replaces.or_else(|| {
-            app.manifest
-                .alternatives_to
-                .first()
-                .map(|a| (self.index.incumbent_name(a.name()).to_string(), a.relation()))
+    /// An app on Discover, as a card of the website's catalog: the pixel
+    /// dissolve along the top, as strong as the app is Rust, the logo and
+    /// how closely it replaces, the name and what it is for, then its
+    /// stars, its share of Rust and its one action.
+    pub(super) fn card<'a>(
+        &'a self,
+        app: &'a App,
+        replaces: Option<(String, Relation)>,
+        width: f32,
+    ) -> Element<'a, Message> {
+        let (old, rel) = replaces.unwrap_or_else(|| {
+            let alts = &app.manifest.alternatives_to;
+            let names: Vec<&str> = alts.iter().map(|a| self.index.incumbent_name(a.name())).collect();
+            let direct = alts.iter().all(|a| a.relation() == Relation::Direct);
+            (
+                names.join(", "),
+                if direct { Relation::Direct } else { Relation::Partial },
+            )
         });
-        let mut title = row![text(app.manifest.name.clone()).size(15).font(style::SEMIBOLD)]
-            .spacing(8)
-            .align_y(Alignment::Center);
-        if let Some((name, rel)) = replaces {
-            title = title.push(
-                faint(match rel {
-                    Relation::Direct => format!("replaces {name}"),
-                    Relation::Partial => format!("alternative to {name}"),
-                })
-                .size(13),
-            );
+        let line = width - 44.0;
+        let big = (line / 11.6) as usize;
+        let about = (3.0 * line / 7.4) as usize;
+
+        let mut marks = column![].spacing(6).align_x(Alignment::End);
+        if !old.is_empty() {
+            marks = marks.push(fit_box(rel));
         }
         if app.unofficial().is_some() {
-            title = title.push(pill("Unofficial", Tone::Warn));
+            marks = marks.push(pill("Unofficial", Tone::Warn));
         }
         if app.partial_rust() {
-            title = title.push(partly_rust(app));
+            marks = marks.push(partly_rust(app));
         }
         if app.new_project() {
-            title = title.push(pill("New project", Tone::Warn));
+            marks = marks.push(pill("New project", Tone::Warn));
         }
-        if self.receipt(app.id()).is_some() {
-            title = title.push(badge("Installed", Tone::Patina));
+        let heading = |s: String, faint: bool| {
+            text(s)
+                .size(21)
+                .font(style::SEMIBOLD)
+                .line_height(1.2)
+                .wrapping(text::Wrapping::None)
+                .style(move |t: &Theme| text::Style {
+                    color: Some(if faint { style::faint(t) } else { style::heading(t) }),
+                })
+        };
+        let mut what = column![heading(clip(&app.manifest.name, big), false)];
+        if !old.is_empty() {
+            what = what.push(heading(clip(&format!("for {old}."), big), true));
         }
-        let mut desc = app.description().to_string();
-        if desc.chars().count() > 120 {
-            desc = desc.chars().take(119).collect::<String>() + "…";
-        }
-        // Platforms and versions are left to the app's page.
-        let info = row![
-            self.framed(app.id(), &app.manifest.name, 40.0),
-            column![title.wrap(), muted(desc).size(13)].spacing(2).width(FILL)
-        ]
-        .spacing(14)
-        .align_y(Alignment::Center);
-        // The whole row opens the app; the action button inside takes its
-        // own clicks first.
-        button(
-            row![
-                info,
-                container(self.stars(app.meta.stars)).width(64).align_x(Alignment::End),
-                self.action(app)
+        let theme = self.theme();
+        let mut meta = row![
+            rich_text![
+                span::<(), _>("★ ").color(style::ORANGE),
+                span(short_number(app.meta.stars)).color(style::muted(&theme))
             ]
-            .spacing(16)
-            .align_y(Alignment::Center),
+            .size(13.5)
+        ]
+        .spacing(16)
+        .align_y(Alignment::Center);
+        if app.meta.rust_percent > 0 {
+            meta = meta.push(muted(format!("{}% Rust", app.meta.rust_percent)).size(13.5));
+        }
+        meta = meta.push(Space::new().width(FILL)).push(self.action(app));
+        let body = column![
+            row![
+                self.framed(app.id(), &app.manifest.name, 46.0),
+                Space::new().width(FILL),
+                marks
+            ]
+            .align_y(Alignment::Start),
+            what,
+            container(muted(clip(app.description(), about)).size(14.5))
+                .height(FILL)
+                .clip(true),
+            soft_line(),
+            meta.height(30),
+        ]
+        .spacing(12);
+        let art = pixels::dissolve(Ink::Orange, seed(app.id()))
+            .cell(6.0)
+            .corner(style::CARD_RADIUS)
+            .on_paper()
+            .strength(rust_shade(app.meta.rust_percent));
+        button(
+            container(stack![
+                container(body)
+                    .padding(iced::Padding {
+                        top: 34.0,
+                        right: 22.0,
+                        bottom: 18.0,
+                        left: 22.0,
+                    })
+                    .height(FILL),
+                art,
+            ])
+            .clip(true),
         )
-        .padding([12, 8])
         .width(FILL)
-        .style(style::row)
+        .height(CARD_HEIGHT)
+        .padding(0)
+        .style(style::swap)
         .on_press(Message::Open(app.id().to_string()))
         .into()
     }
@@ -571,22 +654,37 @@ impl Rustyard {
             })
             .into()
         };
-        let rows: Vec<Element<'_, Message>> = hits
+        let (cols, width) = self.columns();
+        let cards: Vec<Element<'_, Message>> = hits
             .into_iter()
             .take(self.shown)
-            .map(|h| self.card(h.app, h.replaces))
+            .map(|h| self.card(h.app, h.replaces, width))
             .collect();
-        let mut section = column![header, chips].spacing(14);
-        if !rows.is_empty() {
-            section = section.push(list(rows, 0));
+        let mut section = column![header].spacing(16);
+        if let Some(chips) = chips {
+            section = section.push(container(chips).padding(12).width(FILL).style(style::card));
+        }
+        if count > 0 {
+            section =
+                section.push(muted(format!("Showing {} of {count} applications", count.min(self.shown))).size(14));
+        }
+        if !cards.is_empty() {
+            section = section.push(grid(cards, cols));
         }
         if count > self.shown {
             section = section.push(
                 container(
-                    button(text(format!("Show all {count}")).size(13).font(style::MEDIUM))
-                        .padding([7, 16])
-                        .style(style::secondary)
-                        .on_press(Message::More),
+                    button(
+                        text(format!("Show {} more", (count - self.shown).min(PAGE)))
+                            .size(14)
+                            .font(style::MEDIUM)
+                            .height(FILL)
+                            .align_y(Alignment::Center),
+                    )
+                    .height(38)
+                    .padding([0, 18])
+                    .style(style::round(style::secondary))
+                    .on_press(Message::More),
                 )
                 .center_x(FILL)
                 .padding([8, 0]),
@@ -606,74 +704,93 @@ impl Rustyard {
         }
     }
 
-    /// The buttons beside an app's name: the main step first, in ink.
-    fn detail_actions<'a>(&'a self, app: &'a App) -> Element<'a, Message> {
+    /// The steps an app's page offers, the main one first, in ink.
+    fn detail_actions<'a>(&'a self, app: &'a App) -> Vec<Element<'a, Message>> {
         let id = app.id();
         let receipt = self.receipt(id);
-        let mut col = column![].spacing(8).width(190);
+        let mut out: Vec<Element<'a, Message>> = Vec::new();
         if let Some(state) = self.busy_label(id) {
-            col = col.push(container(muted(state).size(13)).center_x(FILL).padding([10, 0]));
+            out.push(container(muted(state).size(13.5)).center_y(38).into());
         } else {
             let offer =
                 app.manifest.kind == Kind::Application && app.supports(self.host.platform.os) && self.replaceable(app);
             let update = receipt.is_some() && self.updates().iter().any(|u| u.id == id);
             if offer {
-                col = col.push(
-                    wide(
-                        format!("Replace {}", self.old_names(id).join(", ")),
-                        style::primary,
-                        true,
-                    )
-                    .on_press(Message::Install(vec![id.into()], Intent::Replace)),
+                out.push(
+                    wide(format!("Replace {}", self.old_names(id).join(", ")), style::primary)
+                        .on_press(Message::Install(vec![id.into()], Intent::Replace))
+                        .into(),
                 );
-                col = col.push(match (receipt, update) {
-                    (None, _) => wide("Install copy", style::secondary, false)
-                        .on_press(Message::Install(vec![id.into()], Intent::Copy)),
-                    (Some(_), true) => wide("Update", style::secondary, false)
-                        .on_press(Message::Install(vec![id.into()], Intent::Update)),
-                    (Some(_), false) => wide("Open", style::secondary, false).on_press(Message::Launch(id.into())),
+                out.push(match (receipt, update) {
+                    (None, _) => wide("Install copy", style::secondary)
+                        .on_press(Message::Install(vec![id.into()], Intent::Copy))
+                        .into(),
+                    (Some(_), true) => wide("Update", style::secondary)
+                        .on_press(Message::Install(vec![id.into()], Intent::Update))
+                        .into(),
+                    (Some(_), false) => wide("Open", style::secondary)
+                        .on_press(Message::Launch(id.into()))
+                        .into(),
                 });
             } else if app.manifest.kind != Kind::Application {
-                col = col.push(container(badge(app.manifest.kind.label(), Tone::Neutral)).center_x(FILL));
+                out.push(
+                    container(badge(app.manifest.kind.label(), Tone::Neutral))
+                        .center_y(38)
+                        .into(),
+                );
             } else if receipt.is_some() {
                 if update {
-                    col = col.push(
-                        wide("Update", style::primary, true)
-                            .on_press(Message::Install(vec![id.into()], Intent::Update)),
+                    out.push(
+                        wide("Update", style::primary)
+                            .on_press(Message::Install(vec![id.into()], Intent::Update))
+                            .into(),
                     );
-                    col = col.push(wide("Open", style::secondary, false).on_press(Message::Launch(id.into())));
+                    out.push(
+                        wide("Open", style::secondary)
+                            .on_press(Message::Launch(id.into()))
+                            .into(),
+                    );
                 } else {
-                    col = col.push(wide("Open", style::primary, true).on_press(Message::Launch(id.into())));
+                    out.push(wide("Open", style::primary).on_press(Message::Launch(id.into())).into());
                 }
             } else if app.supports(self.host.platform.os) || matches!(self.plans.get(id), Some(Ok(_))) {
-                col = col.push(
-                    wide("Install", style::primary, true).on_press(Message::Install(vec![id.into()], Intent::Copy)),
+                out.push(
+                    wide("Install", style::primary)
+                        .on_press(Message::Install(vec![id.into()], Intent::Copy))
+                        .into(),
                 );
             } else {
-                col = col.push(
-                    container(faint(format!("Not for {}", self.host.platform.os.label())).size(13))
-                        .center_x(FILL)
-                        .padding([10, 0]),
+                out.push(
+                    container(faint(format!("Not for {}", self.host.platform.os.label())).size(13.5))
+                        .center_y(38)
+                        .into(),
                 );
             }
             if receipt.is_some() {
-                col = col.push(wide("Uninstall", style::danger, false).on_press(Message::AskUninstall(id.into())));
+                out.push(
+                    wide("Uninstall", style::danger)
+                        .on_press(Message::AskUninstall(id.into()))
+                        .into(),
+                );
             }
         }
-        col = col.push(
-            wide(star_label("★ Star", app.meta.stars), style::secondary, false)
-                .on_press(Message::Url(app.manifest.repository.clone())),
-        );
         if let Some(h) = &app.meta.homepage {
-            col = col.push(wide("Website", style::secondary, false).on_press(Message::Url(h.clone())));
+            out.push(
+                wide("Go to website", style::secondary)
+                    .on_press(Message::Url(h.clone()))
+                    .into(),
+            );
         }
-        col.into()
+        out
     }
 
+    /// An app's page, laid out as on the website: where it sits, its name
+    /// and what it is, a panel of what to do with it, what it replaces and
+    /// how it installs, with its details in a column on the right.
     pub(super) fn detail_view(&self, id: &str) -> Element<'_, Message> {
-        let back = button(text(format!("\u{2190} {}", self.back_label())).size(13.5))
-            .padding([6, 10])
-            .style(style::quiet)
+        let back = button(text(self.back_label()).size(14))
+            .padding(0)
+            .style(style::link)
             .on_press(Message::Back);
         let Some(app) = self.index.app(id) else {
             return column![back, muted("This application is no longer in the registry.")]
@@ -683,11 +800,29 @@ impl Rustyard {
         let receipt = self.receipt(id);
         let first = app.manifest.alternatives_to.first();
 
-        let mut chips = row![chip(text(app.manifest.kind.label()).size(12.5))]
+        let slash = || faint("/").size(14);
+        let mut trail = row![back, slash()].spacing(8).align_y(Alignment::Center);
+        if let Some(c) = &app.manifest.category {
+            trail = trail.push(muted(capitalize(c)).size(14)).push(slash());
+        }
+        trail = trail.push(muted(app.manifest.name.clone()).size(14));
+
+        let mut chips = row![chip(text(app.manifest.kind.label()).size(13))]
             .spacing(6)
             .align_y(Alignment::Center);
         if let Some(c) = &app.manifest.category {
-            chips = chips.push(chip(text(capitalize(c)).size(12.5)));
+            chips = chips.push(chip(text(capitalize(c)).size(13)));
+        }
+        let systems: Vec<&str> = Os::ALL
+            .into_iter()
+            .filter(|os| app.supports(*os))
+            .map(|os| os.label())
+            .collect();
+        if !systems.is_empty() {
+            chips = chips.push(chip(text(systems.join(" · ")).size(13)));
+        }
+        if app.meta.stars > 0 {
+            chips = chips.push(chip(self.stars(app.meta.stars)));
         }
         if let Some(alt) = first {
             let direct = alt.relation() == Relation::Direct;
@@ -703,7 +838,7 @@ impl Rustyard {
                         .width(7)
                         .height(7)
                         .style(style::relation_dot(direct)),
-                    text(words).size(12.5).style(move |t: &Theme| text::Style {
+                    text(words).size(13).style(move |t: &Theme| text::Style {
                         color: Some(style::relation(t, direct)),
                     }),
                 ]
@@ -727,9 +862,12 @@ impl Rustyard {
             text(app.manifest.name.clone())
                 .size(40)
                 .font(style::SEMIBOLD)
-                .line_height(1.05),
+                .line_height(1.1)
+                .style(|t: &Theme| text::Style {
+                    color: Some(style::heading(t)),
+                }),
+            muted(app.description()).size(16),
             chips.wrap().vertical_spacing(6),
-            muted(app.description()).size(15),
         ]
         .spacing(8)
         .width(FILL);
@@ -751,34 +889,48 @@ impl Rustyard {
             );
         }
         about = about.push(receipt.filter(|r| !r.replaces.is_empty()).map(|r| self.replaced(r)));
-        let stack_columns = self.page_width() < 700.0;
-        let header: Element<'_, Message> = if stack_columns {
-            column![
-                row![self.framed(app.id(), &app.manifest.name, 80.0), about]
-                    .spacing(22)
-                    .align_y(Alignment::Start),
-                self.detail_actions(app),
-            ]
-            .spacing(16)
-            .into()
-        } else {
-            row![
-                self.framed(app.id(), &app.manifest.name, 80.0),
-                about,
-                self.detail_actions(app),
-            ]
-            .spacing(22)
-            .align_y(Alignment::Start)
-            .into()
-        };
+        let header = row![self.framed(app.id(), &app.manifest.name, 72.0), about]
+            .spacing(20)
+            .align_y(Alignment::Start);
 
-        let mut replaces = column![caps("What it replaces"), hairline()].spacing(0);
-        if app.manifest.alternatives_to.is_empty() {
-            replaces = replaces
-                .push(container(muted("No mapping listed.").size(13.5)).padding([14, 2]))
-                .push(hairline());
+        let mut steps = row![].spacing(8).align_y(Alignment::Center);
+        for b in self.detail_actions(app) {
+            steps = steps.push(b);
         }
-        for alt in &app.manifest.alternatives_to {
+        let actions = panel(
+            column![
+                steps.wrap().vertical_spacing(8),
+                soft_line(),
+                row![
+                    button(
+                        text(star_label("★ Star on GitHub", app.meta.stars))
+                            .size(13.5)
+                            .font(style::MEDIUM)
+                            .height(FILL)
+                            .align_y(Alignment::Center)
+                    )
+                    .height(34)
+                    .padding([0, 14])
+                    .style(style::secondary)
+                    .on_press(Message::Url(app.manifest.repository.clone())),
+                    faint("Like it? A star tells its developers it helped.").size(13),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center)
+                .wrap()
+                .vertical_spacing(6),
+            ]
+            .spacing(14),
+        );
+
+        let mut replaces = column![].spacing(0);
+        if app.manifest.alternatives_to.is_empty() {
+            replaces = replaces.push(container(muted("No mapping listed.").size(14)).padding([14, 18]));
+        }
+        for (i, alt) in app.manifest.alternatives_to.iter().enumerate() {
+            if i > 0 {
+                replaces = replaces.push(soft_line());
+            }
             let mut c = column![
                 row![
                     text(self.index.incumbent_name(alt.name()).to_string())
@@ -792,49 +944,75 @@ impl Rustyard {
             ]
             .spacing(4);
             if let Some(n) = alt.notes() {
-                c = c.push(muted(n.to_string()).size(13.5));
+                c = c.push(muted(n.to_string()).size(14));
             }
-            replaces = replaces
-                .push(container(c).padding([14, 2]).width(FILL))
-                .push(hairline());
+            replaces = replaces.push(container(c).padding([14, 18]).width(FILL));
         }
-        // Someone who has it is the most likely to star it.
-        if receipt.is_some() {
-            replaces = replaces.push(
-                container(
-                    row![
-                        muted(format!(
-                            "Using {}? A star on GitHub tells its developers it helped.",
-                            app.manifest.name
-                        ))
-                        .size(13),
-                        button(text("Star it").size(13).font(style::SEMIBOLD))
-                            .padding(0)
-                            .style(style::link)
-                            .on_press(Message::Url(app.manifest.repository.clone())),
-                    ]
-                    .spacing(6)
-                    .align_y(Alignment::Center)
-                    .wrap(),
-                )
-                .padding(iced::Padding::ZERO.top(12)),
-            );
-        }
+        let replaces = column![
+            group_title("Replaces"),
+            container(replaces).width(FILL).style(style::card)
+        ]
+        .spacing(12);
 
-        let fact = |k: &'static str, v: Element<'static, Message>| -> Element<'static, Message> {
-            column![
-                row![faint(k).size(13).width(130), v]
-                    .spacing(8)
-                    .padding([9, 2])
-                    .align_y(Alignment::Center),
-                soft_line(),
+        let tech_toggle = button(
+            text(if self.show_tech {
+                "Hide technical details"
+            } else {
+                "Show technical details"
+            })
+            .size(13.5)
+            .font(style::SEMIBOLD),
+        )
+        .style(style::link)
+        .padding(0)
+        .on_press(Message::ToggleTech);
+        let installs = column![
+            group_title("How it installs on this computer"),
+            self.technical(app, receipt),
+            tech_toggle,
+            faint("Rustyard checks where software comes from, not what it does. Being open source or written in Rust does not make software safe.")
+                .size(13),
+        ]
+        .spacing(12);
+
+        let main = column![header, actions, replaces, installs].spacing(32).width(FILL);
+        let stack_columns = self.page_width() < 760.0;
+        let side = column![self.app_details(app, receipt), self.found_here(app)]
+            .spacing(16)
+            .width(if stack_columns { FILL } else { Length::Fixed(300.0) });
+        let body: Element<'_, Message> = if stack_columns {
+            column![main, side].spacing(32).into()
+        } else {
+            row![main, side].spacing(32).align_y(Alignment::Start).into()
+        };
+        column![trail, body].spacing(24).into()
+    }
+
+    /// The website's "App details" panel: a fact a row, the value on the
+    /// right.
+    fn app_details<'a>(&'a self, app: &'a App, receipt: Option<&'a Receipt>) -> Element<'a, Message> {
+        let fact = |k: &'static str, v: Element<'a, Message>| -> Element<'a, Message> {
+            row![
+                faint(k).size(13).width(Length::FillPortion(2)),
+                container(v).width(Length::FillPortion(3)).align_x(Alignment::End)
             ]
+            .spacing(10)
+            .padding([7, 0])
+            .align_y(Alignment::Center)
             .into()
         };
-        let value = |s: String| -> Element<'static, Message> { text(s).size(13.5).into() };
-        let mut facts = column![
-            caps("Details"),
-            hairline(),
+        let value = |s: String| -> Element<'a, Message> { text(s).size(13.5).align_x(Alignment::End).into() };
+        let repo = app.manifest.repository.trim_start_matches("https://");
+        let mut rows = column![
+            text("App details").size(15).font(style::SEMIBOLD),
+            fact(
+                "Source code",
+                button(text(repo.trim_start_matches("github.com/").to_string()).size(13.5))
+                    .padding(0)
+                    .style(style::link)
+                    .on_press(Message::Url(app.manifest.repository.clone()))
+                    .into()
+            ),
             fact(
                 "Latest version",
                 value(
@@ -857,17 +1035,9 @@ impl Rustyard {
                         .unwrap_or_else(|| "No".into())
                 )
             ),
-            fact("Rust share", value(format!("{}% of the code", app.meta.rust_percent))),
             fact("GitHub stars", value(thousands(app.meta.stars))),
+            fact("Rust", value(format!("{}% of the code", app.meta.rust_percent))),
             fact("License", value(app.meta.license.clone().unwrap_or_else(|| "–".into()))),
-            fact(
-                "Source code",
-                button(text(app.manifest.repository.trim_start_matches("https://").to_string()).size(13.5))
-                    .padding(0)
-                    .style(style::link)
-                    .on_press(Message::Url(app.manifest.repository.clone()))
-                    .into()
-            ),
             fact(
                 "Last activity",
                 value(
@@ -879,67 +1049,61 @@ impl Rustyard {
                         .to_string()
                 )
             ),
-        ];
+            fact(
+                "Works on",
+                value(
+                    Os::ALL
+                        .into_iter()
+                        .filter(|os| app.supports(*os))
+                        .map(|os| os.label())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            ),
+        ]
+        .spacing(2);
         let managers = app.manifest.managers();
         if !managers.is_empty() {
             let (here, other): (Vec<Manager>, Vec<Manager>) = managers.into_iter().partition(|m| self.host.has(*m));
             let names = |v: Vec<Manager>| v.iter().map(|m| m.label()).collect::<Vec<_>>().join(", ");
-            let mut which = column![].spacing(4);
+            let mut which = column![].spacing(4).align_x(Alignment::End);
             if !here.is_empty() {
-                which = which.push(
-                    row![text(names(here)).size(13.5), badge("On this computer", Tone::Patina)]
-                        .spacing(8)
-                        .align_y(Alignment::Center)
-                        .wrap(),
-                );
+                which = which.push(text(names(here)).size(13.5).align_x(Alignment::End));
+                which = which.push(badge("On this computer", Tone::Patina));
             }
             if !other.is_empty() {
-                which = which.push(muted(names(other)).size(13.5));
+                which = which.push(muted(names(other)).size(13.5).align_x(Alignment::End));
             }
-            facts = facts.push(fact("Package managers", which.into()));
+            rows = rows.push(fact("Package managers", which.into()));
         }
-        facts = facts.push(column![
-            row![faint("Platforms").size(13).width(130), self.platforms(app)]
-                .spacing(8)
-                .padding([9, 2])
-                .align_y(Alignment::Center),
-            soft_line(),
-        ]);
+        container(rows).padding([16, 18]).width(FILL).style(style::card).into()
+    }
 
-        let tech_toggle = button(
-            text(if self.show_tech {
-                "Hide technical details"
-            } else {
-                "Show technical details"
-            })
-            .size(13)
-            .font(style::SEMIBOLD),
+    /// The website's nudge beside an app: who finds it here can help
+    /// others find Rustyard.
+    fn found_here<'a>(&self, app: &'a App) -> Element<'a, Message> {
+        panel(
+            column![
+                text(format!("Found {} here?", app.manifest.name))
+                    .size(15)
+                    .font(style::SEMIBOLD),
+                muted("A star on GitHub helps more people find Rustyard.").size(13.5),
+                button(
+                    row![
+                        text("★").size(13.5).color(style::ORANGE),
+                        text("Star Rustyard").size(13.5)
+                    ]
+                    .spacing(6)
+                    .height(FILL)
+                    .align_y(Alignment::Center)
+                )
+                .height(34)
+                .padding([0, 14])
+                .style(style::secondary)
+                .on_press(Message::Url(REPO.to_string())),
+            ]
+            .spacing(10),
         )
-        .style(style::link)
-        .padding(0)
-        .on_press(Message::ToggleTech);
-        let installs = column![
-            caps("How it installs on this computer"),
-            self.technical(app, receipt),
-            tech_toggle,
-            faint("Rustyard checks where software comes from, not what it does. Being open source or written in Rust does not make software safe.")
-                .size(12.5),
-        ]
-        .spacing(10);
-
-        column![
-            back,
-            pixels::dissolve(Ink::for_category(app.manifest.category.as_deref()), seed(app.id())),
-            header,
-            if stack_columns {
-                Element::from(column![replaces, facts].spacing(28))
-            } else {
-                row![replaces.width(FILL), facts.width(FILL)].spacing(40).into()
-            },
-            installs,
-        ]
-        .spacing(28)
-        .into()
     }
 
     pub(super) fn technical<'a>(&'a self, app: &'a App, receipt: Option<&'a Receipt>) -> Element<'a, Message> {
@@ -993,6 +1157,21 @@ mod tests {
         assert_eq!(thousands(999), "999");
         assert_eq!(thousands(97_106), "97,106");
         assert_eq!(thousands(1_136_026), "1,136,026");
+    }
+
+    #[test]
+    fn a_card_cuts_long_text_with_an_ellipsis() {
+        assert_eq!(clip("ripgrep", 7), "ripgrep");
+        assert_eq!(clip("for VS Code, Vim.", 10), "for VS Co…");
+        assert_eq!(clip("for a b", 6), "for a…");
+    }
+
+    #[test]
+    fn the_more_rust_the_stronger_a_cards_pixel_top() {
+        let steps: Vec<f32> = [10, 50, 70, 85, 95, 100].into_iter().map(rust_shade).collect();
+        assert!(steps.windows(2).all(|w| w[0] <= w[1]));
+        assert_eq!(steps[0], 0.15);
+        assert_eq!(steps[5], 0.6);
     }
 
     #[test]
