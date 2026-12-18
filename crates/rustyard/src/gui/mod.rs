@@ -175,6 +175,7 @@ enum Message {
     SystemTheme(Mode),
     Dismiss,
     Window(chrome::Op),
+    /// Logos by URL.
     Icons(Vec<(String, img::Handle)>),
     /// How far an install (or, for [`self_update::ID`], Rustyard's own
     /// update) has come.
@@ -221,7 +222,9 @@ struct Rustyard {
     /// What updates this copy when something else put it here. Looked up
     /// once: it reads the disk.
     managed: Option<self_update::Managed>,
-    icons: HashMap<String, img::Handle>,
+    /// Logos by URL, shared by the apps that use the same one. `None` while
+    /// loading or when it could not be loaded, so neither asks again.
+    icons: HashMap<String, Option<img::Handle>>,
     /// Updates available for installed apps, recomputed when the index or
     /// receipts change rather than on every frame.
     pending: Vec<install::Update>,
@@ -337,11 +340,17 @@ fn open_url(url: &str) -> bool {
     }
     #[cfg(not(windows))]
     {
+        // xdg-open can run the browser itself and last as long as it does, so
+        // the window must not wait for it. A thread reaps it; a failure it
+        // reports later is lost, but a missing opener is still caught here.
         let program = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-        std::process::Command::new(program)
-            .arg(url)
-            .status()
-            .is_ok_and(|s| s.success())
+        match std::process::Command::new(program).arg(url).spawn() {
+            Ok(mut child) => {
+                std::thread::spawn(move || child.wait());
+                true
+            }
+            Err(_) => false,
+        }
     }
 }
 
@@ -566,7 +575,7 @@ impl Rustyard {
             self_update::clean_up(exe);
         }
         let managed = exe.as_deref().and_then(self_update::managed_elsewhere);
-        let state = Rustyard {
+        let mut state = Rustyard {
             start_menu: own,
             own_update: OwnUpdate::Idle,
             exe,
@@ -626,14 +635,26 @@ impl Rustyard {
         style::theme(dark)
     }
 
-    fn load_icons(&self) -> Task<Message> {
-        let (paths, index) = (self.paths.clone(), self.index.clone());
-        work(move || icons::load(&paths, &index), Message::Icons)
+    /// Load the index's logos that are not loaded or loading yet.
+    fn load_icons(&mut self) -> Task<Message> {
+        let mut urls = Vec::new();
+        for url in self.index.apps.iter().filter_map(|a| a.meta.icon.as_ref()) {
+            if !self.icons.contains_key(url) {
+                self.icons.insert(url.clone(), None);
+                urls.push(url.clone());
+            }
+        }
+        if urls.is_empty() {
+            return Task::none();
+        }
+        let paths = self.paths.clone();
+        work(move || icons::load(&paths, &urls), Message::Icons)
     }
 
     /// An application's logo, or its monogram when it has none.
     fn tile<'a>(&self, id: &str, name: &str, size: f32) -> Element<'a, Message> {
-        match self.icons.get(id) {
+        let logo = self.index.app(id).and_then(|a| a.meta.icon.as_ref());
+        match logo.and_then(|url| self.icons.get(url)?.as_ref()) {
             Some(h) => img(h.clone())
                 .width(size)
                 .height(size)
@@ -823,9 +844,25 @@ mod tests {
         let id = app.index.apps[0].id().to_string();
         let _ = app.update(Message::Open(id.clone()));
         let _ = app.update(Message::Planned(id, Err("old".into())));
+        // As if no logo had been asked for, before and after counting.
+        app.icons.clear();
         let before = app.load_icons().units();
+        app.icons.clear();
         let index = app.index.clone();
         let task = app.update(Message::Synced(Ok(Some(index))));
         assert_eq!(task.units(), before + 1, "logos and a new plan for the open page");
+    }
+
+    #[test]
+    fn logos_are_loaded_once_per_url() {
+        let mut app = opened();
+        let urls: std::collections::HashSet<_> = app.index.apps.iter().filter_map(|a| a.meta.icon.clone()).collect();
+        // Starting asked for every logo, once each.
+        assert_eq!(app.icons.len(), urls.len());
+        app.icons.clear();
+        assert_eq!(app.load_icons().units(), 1);
+        assert_eq!(app.icons.len(), urls.len(), "one entry for each distinct logo");
+        // A new index naming the same logos does not load them again.
+        assert_eq!(app.load_icons().units(), 0);
     }
 }

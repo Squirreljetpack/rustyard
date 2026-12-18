@@ -597,7 +597,7 @@ impl Rustyard {
                 self.progress.insert(id, p);
             }
             Message::Window(op) => return chrome::apply(op),
-            Message::Icons(list) => self.icons.extend(list),
+            Message::Icons(list) => self.icons.extend(list.into_iter().map(|(url, h)| (url, Some(h)))),
         }
         Task::none()
     }
