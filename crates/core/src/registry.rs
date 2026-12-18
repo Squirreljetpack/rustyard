@@ -15,8 +15,19 @@ use std::collections::BTreeMap;
 
 pub const SCHEMA: u32 = 1;
 
-/// Published by the registry workflow as a release asset of the registry repository.
-pub const DEFAULT_URL: &str = "https://github.com/rustyardorg/rustyard/releases/download/registry/index.json";
+/// Published by the registry workflow as a release asset of the registry
+/// repository. Gzipped: GitHub serves release assets uncompressed whatever
+/// the client asks for, and gzip makes the index about a quarter the size.
+pub const DEFAULT_URL: &str = "https://github.com/rustyardorg/rustyard/releases/download/registry/index.json.gz";
+
+/// The uncompressed index, the default before [`DEFAULT_URL`]. Still
+/// published for released clients that fetch it. Settings files saved
+/// [`Config::registry_url`](crate::config::Config::registry_url) even when
+/// the user never changed it, so they read this as [`DEFAULT_URL`].
+pub const LEGACY_URL: &str = "https://github.com/rustyardorg/rustyard/releases/download/registry/index.json";
+
+/// The largest index accepted, after decompression.
+const MAX_INDEX: u64 = 64 * 1024 * 1024;
 
 /// Snapshot of `registry/index.json` at build time.
 pub const BUNDLED: &str = include_str!("../../../registry/index.json");
@@ -322,11 +333,26 @@ pub enum SyncOutcome {
 /// Download the index if it changed. Refuses indexes that fail validation
 /// or that are older than the one already in use (rollback protection).
 pub fn sync(paths: &Paths, url: &str, current: &Index) -> Result<SyncOutcome> {
+    sync_with(paths, url, current, &|url, etag| net::get_if_changed(url, etag))
+}
+
+type Get<'a> = &'a dyn Fn(&str, Option<&str>) -> Result<net::Fetched>;
+
+fn sync_with(paths: &Paths, url: &str, current: &Index, get: Get) -> Result<SyncOutcome> {
     let etag = std::fs::read_to_string(etag_file(paths)).ok();
-    let have_cache = cache_file(paths).exists();
-    match net::get_if_changed(url, etag.as_deref().filter(|_| have_cache))? {
+    let etag = etag.as_deref().filter(|_| cache_file(paths).exists());
+    let mut fetched = get(url, etag)?;
+    // A registry release from before index.json.gz was published, or a
+    // mirror that has only the uncompressed file. The ETag then belongs to
+    // that file, so it is sent there too.
+    if let (net::Fetched::NotFound, Some(plain)) = (&fetched, url.strip_suffix(".gz")) {
+        fetched = get(plain, etag)?;
+    }
+    match fetched {
         net::Fetched::NotModified => Ok(SyncOutcome::Unchanged),
+        net::Fetched::NotFound => bail!("{url}: HTTP 404 Not Found"),
         net::Fetched::Body { bytes, etag } => {
+            let bytes = gunzip(&bytes, MAX_INDEX).map_err(|e| Error::new(format!("registry rejected: {e}")))?;
             let index = Index::parse(&bytes).map_err(|e| Error::new(format!("registry rejected: {e}")))?;
             if index.generated_at < current.generated_at {
                 bail!("registry rejected: it is older than the registry already in use");
@@ -341,6 +367,25 @@ pub fn sync(paths: &Paths, url: &str, current: &Index) -> Result<SyncOutcome> {
             Ok(SyncOutcome::Updated(index))
         }
     }
+}
+
+/// Decompress a gzipped index, at most `max` bytes of it. Told
+/// apart by gzip's magic number rather than the URL, so plain JSON (from
+/// [`LEGACY_URL`], a mirror, or a server that already decoded it) passes through.
+fn gunzip(bytes: &[u8], max: u64) -> Result<std::borrow::Cow<'_, [u8]>> {
+    use std::io::Read;
+    if !bytes.starts_with(&[0x1f, 0x8b]) {
+        return Ok(bytes.into());
+    }
+    let mut out = Vec::new();
+    flate2::read::GzDecoder::new(bytes)
+        .take(max + 1)
+        .read_to_end(&mut out)
+        .map_err(|e| Error::new(format!("not a valid gzip file: {e}")))?;
+    if out.len() as u64 > max {
+        bail!("larger than {max} bytes uncompressed");
+    }
+    Ok(out.into())
 }
 
 #[cfg(test)]
@@ -503,6 +548,104 @@ mod tests {
                 .unwrap()
                 .contains(&format!("{}%", app.meta.rust_percent))
         );
+    }
+
+    fn gzip(bytes: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        e.write_all(bytes).unwrap();
+        e.finish().unwrap()
+    }
+
+    fn respond(status: &'static str, etag: &'static str, body: Vec<u8>) -> net::tests::Reply {
+        Box::new(move |s| {
+            use std::io::Write;
+            let head = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nETag: {etag}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            s.write_all(head.as_bytes()).unwrap();
+            s.write_all(&body).unwrap();
+        })
+    }
+
+    /// The bundled index, made newer so a sync takes it.
+    fn newer() -> (Index, Vec<u8>) {
+        let mut index = Index::parse(BUNDLED.as_bytes()).unwrap();
+        index.generated_at = "2999-01-01T00:00:00Z".into();
+        let json = serde_json::to_vec(&index).unwrap();
+        (index, json)
+    }
+
+    fn sync_from(paths: &Paths, url: &str, current: &Index) -> Result<SyncOutcome> {
+        let client = net::tests::test_client();
+        sync_with(paths, url, current, &|url, etag| {
+            net::get_if_changed_with(&client, url, etag)
+        })
+    }
+
+    #[test]
+    fn syncs_the_gzipped_index_and_its_etag() {
+        let dir = crate::archive::tests::temp_dir("registry-gz");
+        let paths = Paths::under(dir.clone());
+        let current = Index::parse(BUNDLED.as_bytes()).unwrap();
+        let (index, json) = newer();
+        let (url, server) = net::tests::serve(vec![
+            respond("200 OK", "\"gz1\"", gzip(&json)),
+            respond("304 Not Modified", "\"gz1\"", Vec::new()),
+        ]);
+        let url = format!("{url}.json.gz");
+        let SyncOutcome::Updated(got) = sync_from(&paths, &url, &current).unwrap() else {
+            panic!("expected an update");
+        };
+        assert_eq!(got, index);
+        // The cache holds plain JSON, as load() expects.
+        assert_eq!(std::fs::read(cache_file(&paths)).unwrap(), json);
+        assert!(matches!(sync_from(&paths, &url, &got).unwrap(), SyncOutcome::Unchanged));
+        let requests = server.join().unwrap();
+        assert!(requests[0].starts_with("get /file.json.gz "), "{}", requests[0]);
+        assert!(!requests[0].contains("if-none-match"));
+        assert!(requests[1].contains("if-none-match: \"gz1\"\r\n"), "{}", requests[1]);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn falls_back_to_the_uncompressed_index() {
+        let dir = crate::archive::tests::temp_dir("registry-gz-404");
+        let paths = Paths::under(dir.clone());
+        let current = Index::parse(BUNDLED.as_bytes()).unwrap();
+        let (index, json) = newer();
+        let (url, server) = net::tests::serve(vec![
+            respond("404 Not Found", "\"x\"", Vec::new()),
+            respond("200 OK", "\"plain\"", json.clone()),
+            respond("404 Not Found", "\"x\"", Vec::new()),
+            respond("304 Not Modified", "\"plain\"", Vec::new()),
+        ]);
+        let url = format!("{url}.json.gz");
+        assert!(matches!(sync_from(&paths, &url, &current).unwrap(), SyncOutcome::Updated(ref i) if *i == index));
+        assert!(matches!(
+            sync_from(&paths, &url, &index).unwrap(),
+            SyncOutcome::Unchanged
+        ));
+        let requests = server.join().unwrap();
+        assert!(requests[1].starts_with("get /file.json "), "{}", requests[1]);
+        // The uncompressed file's ETag is offered to both.
+        for r in &requests[2..] {
+            assert!(r.contains("if-none-match: \"plain\"\r\n"), "{r}");
+        }
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn gunzip_is_capped() {
+        let json = br#"{"schema": 1}"#;
+        assert_eq!(&*gunzip(json, 4).unwrap(), json, "plain JSON passes through");
+        assert_eq!(&*gunzip(&gzip(json), 100).unwrap(), json);
+        let bomb = gzip(&vec![b' '; 10_000]);
+        assert!(bomb.len() < 100);
+        let e = gunzip(&bomb, 9_999).unwrap_err().to_string();
+        assert!(e.contains("larger than 9999 bytes"), "{e}");
+        assert!(gunzip(&gzip(json)[..10], 100).is_err(), "truncated");
     }
 
     #[test]
