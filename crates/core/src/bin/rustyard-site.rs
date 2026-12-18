@@ -407,6 +407,9 @@ fn icon(name: &str) -> String {
         "games" => {
             r#"<rect x="3" y="7" width="18" height="11" rx="5"/><path d="M8 10.5v4M6 12.5h4M15.5 11.5h.01M17.5 13.5h.01"/>"#
         }
+        "heart" => {
+            r#"<path class="fill" d="M12 20s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.2a4.3 4.3 0 0 1 7.5 2.6C19.5 15.4 12 20 12 20z"/>"#
+        }
         _ => r#"<circle cx="12" cy="12" r="3"/>"#,
     };
     format!(r#"<svg class="i" viewBox="0 0 24 24" aria-hidden="true">{paths}</svg>"#)
@@ -1669,6 +1672,31 @@ fn star_rustyard(app: &App) -> String {
     )
 }
 
+/// Where to give money to the project, from its funding file: the first
+/// link as a button, the others beside it. Empty when it lists none.
+fn donate(app: &App) -> String {
+    let mut links = app.funding();
+    let Some(first) = links.next() else {
+        return String::new();
+    };
+    let mut out = format!(
+        "<section class=\"panel donate\"><h2>Support {}</h2><p>Donations go to the project, not to Rustyard.</p>\
+         <p class=\"give\"><a class=\"button quiet\" href=\"{}\" rel=\"noopener\">{}Donate on {}</a></p>",
+        esc(&app.manifest.name),
+        esc(&first.url),
+        icon("heart"),
+        esc(&first.label)
+    );
+    let rest: Vec<String> = links
+        .map(|l| format!(r#"<a href="{}" rel="noopener">{}</a>"#, esc(&l.url), esc(&l.label)))
+        .collect();
+    if !rest.is_empty() {
+        let _ = write!(out, "<p class=\"more\">Also on {}</p>", rest.join(" · "));
+    }
+    out.push_str("</section>\n");
+    out
+}
+
 fn app_page(index: &Index, app: &App) -> String {
     let m = &app.manifest;
     let name = esc(&m.name);
@@ -1765,6 +1793,7 @@ fn app_page(index: &Index, app: &App) -> String {
         }
     }
     aside.push_str("</dl></section>\n");
+    aside.push_str(&donate(app));
     aside.push_str(&star_rustyard(app));
     aside.push_str("</aside>\n");
     if let Some(note) = app.unofficial_note() {
@@ -2540,6 +2569,41 @@ mod tests {
         assert_eq!(month("2026-04-06T19:24:18Z").as_deref(), Some("April 2026"));
         assert_eq!(month("soon"), None);
         assert_eq!(plain("✨ Fast  thing 🦀"), "Fast thing.");
+    }
+
+    #[test]
+    fn app_pages_link_to_the_project_s_own_donation_pages() {
+        let mut index = Index::parse(bundled().as_bytes()).unwrap();
+        let id = index.apps[0].id().to_string();
+        let page = |index: &Index| {
+            pages(index)
+                .into_iter()
+                .find(|(p, _)| *p == format!("apps/{id}/"))
+                .unwrap()
+                .1
+        };
+        index.apps[0].meta.funding.clear();
+        assert!(!page(&index).contains("class=\"panel donate\""));
+
+        index.apps[0].meta.funding =
+            rustyard_core::funding::parse("github: maker\nliberapay: maker\ncustom: [\"https://paypal.me/maker\"]\n");
+        index.apps[0].meta.funding.push(rustyard_core::funding::Link {
+            label: "Sneaky".into(),
+            url: "javascript:alert(1)".into(),
+        });
+        let html = page(&index);
+        let name = esc(&index.apps[0].manifest.name);
+        assert!(html.contains(&format!("<h2>Support {name}</h2>")), "{html}");
+        assert!(html.contains("Donations go to the project, not to Rustyard."));
+        assert!(html.contains(r#"<a class="button quiet" href="https://github.com/sponsors/maker" rel="noopener">"#));
+        assert!(html.contains("</svg>Donate on GitHub Sponsors</a>"));
+        assert!(html.contains(
+            r#"Also on <a href="https://liberapay.com/maker" rel="noopener">Liberapay</a> · <a href="https://paypal.me/maker" rel="noopener">PayPal</a>"#
+        ));
+        assert!(!html.contains("Sneaky") && !html.contains("javascript:"));
+        // Not on the catalogue cards.
+        let (_, home) = pages(&index).into_iter().find(|(p, _)| p.is_empty()).unwrap();
+        assert!(!home.contains("sponsors/maker"));
     }
 
     #[test]

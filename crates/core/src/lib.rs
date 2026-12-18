@@ -7,6 +7,7 @@ pub mod assets;
 pub mod config;
 pub mod console;
 pub mod credits;
+pub mod funding;
 pub mod github;
 pub mod install;
 pub mod manifest;

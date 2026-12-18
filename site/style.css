@@ -325,6 +325,10 @@ h1 .flag { font-size: 13px; line-height: 22px; padding: 0 9px; margin-left: 10px
 .panel dd a { color: var(--text); }
 .star-us p { margin: 0; color: var(--muted); font-size: 14px; }
 .star-us .star { margin-top: 14px; padding-top: 0; border: 0; }
+.donate p { margin: 0; color: var(--muted); font-size: 14px; }
+.donate .give { margin-top: 14px; }
+.donate .more { margin-top: 10px; }
+.donate .more a { color: var(--text); }
 
 /* Alternatives */
 .alts { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr)); gap: 12px; }

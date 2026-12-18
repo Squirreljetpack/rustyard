@@ -685,6 +685,7 @@ impl Rustyard {
             receipt.filter(|r| !r.replaces.is_empty()).map(|r| self.replaced(r)),
             Space::new().height(4),
             panel(row![facts.width(FILL), platforms.width(FILL)].spacing(24)),
+            donate(app),
             panel(replaces),
         ]
         .spacing(16);
@@ -749,4 +750,39 @@ impl Rustyard {
         }
         container(c).padding(14).width(FILL).style(style::code).into()
     }
+}
+
+/// Where to give money to the project, from its funding file: the first
+/// link as a button, the others beside it. `None` when it lists none.
+fn donate(app: &App) -> Option<Element<'_, Message>> {
+    let mut links = app.funding();
+    let first = links.next()?;
+    let mut row = row![
+        button(text(format!("Donate on {}", first.label)).size(13))
+            .padding([6, 14])
+            .style(style::secondary)
+            .on_press(Message::Url(first.url.clone()))
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center);
+    let mut rest = links.peekable();
+    if rest.peek().is_some() {
+        row = row.push(faint("Also on").size(12));
+        for l in rest {
+            row = row.push(
+                button(text(l.label.clone()).size(13))
+                    .padding(0)
+                    .style(style::link)
+                    .on_press(Message::Url(l.url.clone())),
+            );
+        }
+    }
+    Some(panel(
+        column![
+            group_title(&format!("Support {}", app.manifest.name)),
+            muted("Donations go to the project, not to Rustyard.").size(13),
+            row.wrap(),
+        ]
+        .spacing(10),
+    ))
 }

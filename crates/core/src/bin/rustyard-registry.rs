@@ -35,7 +35,7 @@ use rustyard_core::platform::{Os, Platform};
 use rustyard_core::policy::{Policy, established, now_secs, rfc3339};
 use rustyard_core::registry::{self, App, Incumbent, Index, Meta, RustShare, SCHEMA, normalize};
 use rustyard_core::virustotal;
-use rustyard_core::{github, net, self_update, version};
+use rustyard_core::{funding, github, net, self_update, version};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -239,6 +239,12 @@ fn enrich(m: Manifest, policy: &Policy) -> Result<Option<Resolved>, String> {
             .filter(|c| on_crates_io(c, owner, repo)),
     };
 
+    let funding = funding_links(owner, repo, &info.default_branch);
+    if !funding.is_empty() {
+        let labels: Vec<&str> = funding.iter().map(|l| l.label.as_str()).collect();
+        report.push(format!("donations: {}", labels.join(", ")));
+    }
+
     let settled = established(info.stargazers_count, info.created_at.as_deref(), now_secs());
     report.push(if settled { "established" } else { "new project" }.into());
     let latest = github::latest_release(owner, repo).map_err(at)?;
@@ -283,6 +289,7 @@ fn enrich(m: Manifest, policy: &Policy) -> Result<Option<Resolved>, String> {
             created_at: info.created_at,
             new_project: !settled,
             attested: Vec::new(),
+            funding,
         },
         manifest: m,
     };
@@ -631,7 +638,23 @@ fn with_repo_facts(prev: &App, fresh: &App) -> App {
     kept.meta.stars = fresh.meta.stars;
     kept.meta.created_at.clone_from(&fresh.meta.created_at);
     kept.meta.new_project = fresh.meta.new_project;
+    kept.meta.funding.clone_from(&fresh.meta.funding);
     kept
+}
+
+/// The donation links in the repository's funding file, else in the
+/// owner's `.github` repository, where GitHub also looks. A file that
+/// cannot be read counts as none: the links are not worth failing a build.
+fn funding_links(owner: &str, repo: &str, branch: &str) -> Vec<funding::Link> {
+    let read = |repo: &str, branch: &str| {
+        funding::PATHS
+            .iter()
+            .find_map(|p| github::raw_file(owner, repo, branch, p).ok().flatten())
+    };
+    read(repo, branch)
+        .or_else(|| (repo != ".github").then(|| read(".github", "HEAD")).flatten())
+        .map(|t| funding::parse(&t))
+        .unwrap_or_default()
 }
 
 /// A reused entry gets its New project label from what it already knows,
@@ -1428,6 +1451,7 @@ mod tests {
         fresh.meta.new_project = true;
         fresh.meta.stars = 3;
         fresh.meta.created_at = Some("2026-12-01T00:00:00Z".into());
+        fresh.meta.funding = funding::parse("liberapay: tool\n");
         let kept = reconcile(
             vec![resolved(fresh)],
             &before,
@@ -1438,6 +1462,7 @@ mod tests {
         assert!(kept[0].meta.new_project);
         assert_eq!(kept[0].meta.stars, 3);
         assert_eq!(kept[0].meta.created_at.as_deref(), Some("2026-12-01T00:00:00Z"));
+        assert_eq!(kept[0].meta.funding[0].url, "https://liberapay.com/tool");
     }
 
     #[test]
