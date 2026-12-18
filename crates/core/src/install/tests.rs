@@ -65,15 +65,82 @@ fn verify_checks() {
         pinned: Some(h.clone()),
         ..Check::default()
     };
-    assert_eq!(verify(&pin, "f", &h).unwrap(), Verification::RegistryPin);
-    assert!(verify(&pin, "f", &"b".repeat(64)).is_err());
+    assert_eq!(verify_with(&pin, None, "f", &h).unwrap(), Verification::RegistryPin);
+    assert!(verify_with(&pin, None, "f", &"b".repeat(64)).is_err());
     let dig = Check {
         digest: Some(format!("sha256:{h}")),
         ..Check::default()
     };
-    assert_eq!(verify(&dig, "f", &h).unwrap(), Verification::GithubDigest);
-    assert!(verify(&dig, "f", &"b".repeat(64)).is_err());
-    assert_eq!(verify(&Check::default(), "f", &h).unwrap(), Verification::Unverified);
+    assert_eq!(verify_with(&dig, None, "f", &h).unwrap(), Verification::GithubDigest);
+    assert!(verify_with(&dig, None, "f", &"b".repeat(64)).is_err());
+    assert_eq!(
+        verify_with(&Check::default(), None, "f", &h).unwrap(),
+        Verification::Unverified
+    );
+}
+
+#[test]
+fn publisher_checksum_is_checked_next_to_the_digest() {
+    let h = "a".repeat(64);
+    let both = Check {
+        checksum_file: Some(("https://example.com/f.sha256".into(), false)),
+        digest: Some(format!("sha256:{h}")),
+        ..Check::default()
+    };
+    let sums = format!("{h}  f\n");
+    assert_eq!(
+        verify_with(&both, Some(&sums), "f", &h).unwrap(),
+        Verification::PublisherChecksum
+    );
+    // The digest agrees, but the publisher's file does not: refused.
+    let other = format!("{}  f\n", "b".repeat(64));
+    assert!(verify_with(&both, Some(&other), "f", &h).is_err());
+    // A file that could not be read is no check, and the plan promised one.
+    let got = verify_with(&both, None, "f", &h).unwrap();
+    assert_eq!(got, Verification::GithubDigest);
+    let only_file = Check {
+        digest: None,
+        ..both.clone()
+    };
+    let got = verify_with(&only_file, None, "f", &h).unwrap();
+    assert!(keeps_promise(Verification::PublisherChecksum, got, "f").is_err());
+    // Fetched while downloading, compared after: a pin never fetches.
+    let pinned = Check {
+        pinned: Some(h.clone()),
+        ..both
+    };
+    let fetch = ChecksumFetch::start(&pinned);
+    assert!(fetch.0.is_none());
+    assert_eq!(fetch.verify(&pinned, "f", &h).unwrap(), Verification::RegistryPin);
+}
+
+#[test]
+fn stem_checksum_file_needs_the_asset_named() {
+    let names = [
+        "zellij-x86_64-pc-windows-msvc.zip",
+        "zellij-x86_64-pc-windows-msvc.sha256sum",
+    ];
+    let assets: Vec<Asset> = names
+        .iter()
+        .map(|n| Asset {
+            name: n.to_string(),
+            url: format!("https://example.com/{n}"),
+            size: 1,
+            digest: None,
+        })
+        .collect();
+    let (action, verification) = download_action(&assets, &assets[0], Format::Zip, &mut Vec::new());
+    let Action::Download { check, .. } = action else {
+        panic!("not a download");
+    };
+    assert_eq!(verification, Verification::PublisherChecksum);
+    assert_eq!(
+        check.checksum_file,
+        Some((
+            "https://example.com/zellij-x86_64-pc-windows-msvc.sha256sum".into(),
+            false
+        ))
+    );
 }
 
 #[test]

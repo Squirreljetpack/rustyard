@@ -46,6 +46,8 @@ use crate::{Error, Result, bail, github, net, start_menu, version};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Progress {
@@ -119,7 +121,38 @@ fn sanitize_file_name(name: &str) -> String {
     if s.is_empty() { "download".into() } else { s }
 }
 
-pub(crate) fn verify(check: &Check, original_name: &str, actual: &str) -> Result<Verification> {
+/// The publisher checksum file, fetched on its own thread while the download
+/// runs, so checking the download costs no extra round trip at the end.
+pub(crate) struct ChecksumFetch(Option<JoinHandle<Option<String>>>);
+
+impl ChecksumFetch {
+    pub(crate) fn start(check: &Check) -> Self {
+        // A registry pin decides alone; the file is not read then.
+        let url = check.checksum_file.as_ref().filter(|_| check.pinned.is_none());
+        ChecksumFetch(url.map(|(url, _)| {
+            let url = url.clone();
+            // One retry: a dropped connection should not cost the user a
+            // whole download.
+            thread::spawn(move || {
+                net::get_text(&url)
+                    .or_else(|_| {
+                        thread::sleep(Duration::from_millis(500));
+                        net::get_text(&url)
+                    })
+                    .ok()
+            })
+        }))
+    }
+
+    /// Check the finished download, with the rules of [`verify_with`].
+    pub(crate) fn verify(self, check: &Check, original_name: &str, actual: &str) -> Result<Verification> {
+        let text = self.0.and_then(|h| h.join().ok().flatten());
+        verify_with(check, text.as_deref(), original_name, actual)
+    }
+}
+
+/// `checksum_text`: the publisher checksum file, if it could be read.
+fn verify_with(check: &Check, checksum_text: Option<&str>, original_name: &str, actual: &str) -> Result<Verification> {
     let mismatch = || {
         Error::new(format!(
             "{original_name} does not match its published checksum. It may have been corrupted or tampered with, so it was deleted and nothing was installed."
@@ -133,10 +166,8 @@ pub(crate) fn verify(check: &Check, original_name: &str, actual: &str) -> Result
         };
     }
     let mut result = Verification::Unverified;
-    if let Some((url, single)) = &check.checksum_file
-        && let Some(expected) = net::get_text(url)
-            .ok()
-            .and_then(|t| assets::parse_checksum(&t, original_name, *single))
+    if let Some((_, single)) = &check.checksum_file
+        && let Some(expected) = checksum_text.and_then(|t| assets::parse_checksum(t, original_name, *single))
     {
         if !expected.eq_ignore_ascii_case(actual) {
             return Err(mismatch());
@@ -236,11 +267,12 @@ pub fn execute(
             fs::create_dir_all(&stage)?;
             let _cleanup = Cleanup(stage.clone());
             let dl = stage.join("dl").join(sanitize_file_name(file_name));
+            let sums = ChecksumFetch::start(check);
             let sha = net::download(url, &dl, &mut |done, total| {
                 progress(Progress::Download { done, total })
             })?;
             progress(Progress::Verify);
-            let verification = verify(check, file_name, &sha)?;
+            let verification = sums.verify(check, file_name, &sha)?;
             keeps_promise(plan.verification, verification, file_name)?;
             let base = Receipt {
                 source: url.clone(),

@@ -7,8 +7,8 @@ impl Rustyard {
     /// The single Install / Update / Open control for an application.
     pub(super) fn action<'a>(&'a self, app: &'a App) -> Element<'a, Message> {
         let id = app.id().to_string();
-        if let Some(state) = self.busy.get(app.id()) {
-            return muted(*state).size(13).into();
+        if let Some(state) = self.busy_label(app.id()) {
+            return muted(state).size(13).into();
         }
         if app.manifest.kind != Kind::Application {
             return badge(app.manifest.kind.label(), Tone::Neutral);
@@ -191,8 +191,8 @@ impl Rustyard {
         }
         let card = |(inc, app, rel, _): &(&str, &App, Relation, bool)| -> Element<'_, Message> {
             let id = app.id().to_string();
-            let control: Element<'_, Message> = if let Some(state) = self.busy.get(app.id()) {
-                muted(*state).size(12).into()
+            let control: Element<'_, Message> = if let Some(state) = self.busy_label(app.id()) {
+                muted(state).size(12).into()
             } else if self.receipt(&id).is_some_and(|r| !r.replaces.is_empty()) {
                 badge("Replaced", Tone::Patina)
             } else if !self.replaceable(app) && self.receipt(&id).is_some() {

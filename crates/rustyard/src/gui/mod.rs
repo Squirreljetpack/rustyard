@@ -19,7 +19,7 @@ use iced::widget::{
 };
 use iced::{Alignment, Element, Length, Task, Theme, mouse, theme::Mode};
 use rustyard_core::config::{Config, ThemeChoice};
-use rustyard_core::install::{self, Action, Host, Plan};
+use rustyard_core::install::{self, Action, Host, Plan, Progress};
 use rustyard_core::manifest::{Kind, Relation};
 use rustyard_core::paths::Paths;
 use rustyard_core::pkgmgr::{Manager, Task as Job};
@@ -31,6 +31,7 @@ use rustyard_core::start_menu::{self, Own};
 use rustyard_core::{oxidize, pathenv, search, self_update, version};
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 use style::Tone;
 
 const FILL: Length = Length::Fill;
@@ -175,6 +176,9 @@ enum Message {
     Dismiss,
     Window(chrome::Op),
     Icons(Vec<(String, img::Handle)>),
+    /// How far an install (or, for [`self_update::ID`], Rustyard's own
+    /// update) has come.
+    Progress(String, Progress),
 }
 
 impl From<chrome::Op> for Message {
@@ -195,6 +199,8 @@ struct Rustyard {
     system_dark: bool,
     /// Applications with an operation in flight, and what it is.
     busy: HashMap<String, &'static str>,
+    /// The latest progress of the operations in `busy`.
+    progress: HashMap<String, Progress>,
     plans: HashMap<String, Result<Plan, String>>,
     dialog: Option<Dialog>,
     show_tech: bool,
@@ -244,6 +250,53 @@ fn work<T: Send + 'static>(
     Task::perform(async move { rx.await.ok() }, move |r| {
         r.map(&to).unwrap_or(Message::Dismiss)
     })
+}
+
+/// Like [`work`], but `f` can also send messages while it runs.
+fn work_reporting<T: Send + 'static>(
+    f: impl FnOnce(&dyn Fn(Message)) -> T + Send + 'static,
+    to: impl Fn(T) -> Message + Send + 'static,
+) -> Task<Message> {
+    let (tx, rx) = iced::futures::channel::mpsc::unbounded();
+    std::thread::spawn(move || {
+        let send = |m| {
+            let _ = tx.unbounded_send(m);
+        };
+        let out = f(&send);
+        send(to(out));
+    });
+    Task::run(rx, |m| m)
+}
+
+/// Passes progress of `id` on as messages: a new phase at once, download
+/// bytes at most ten times a second, so a fast download does not redraw the
+/// window for every chunk.
+fn throttled(id: &str, send: impl Fn(Message)) -> impl FnMut(Progress) {
+    let id = id.to_string();
+    let mut last: Option<Instant> = None;
+    move |p| {
+        let bytes = matches!(p, Progress::Download { .. });
+        if bytes && last.is_some_and(|t| t.elapsed() < Duration::from_millis(100)) {
+            return;
+        }
+        last = bytes.then(Instant::now);
+        send(Message::Progress(id.clone(), p));
+    }
+}
+
+/// What the user sees for an operation in flight: `busy`, or how far it is.
+fn progress_label(busy: &str, progress: Option<&Progress>) -> String {
+    let mb = |b: u64| b as f64 / 1e6;
+    match progress {
+        Some(Progress::Download { done, total }) if *total > 0 => {
+            format!("Downloading {:.1} / {:.1} MB", mb(*done), mb(*total))
+        }
+        Some(Progress::Download { done, .. }) => format!("Downloading {:.1} MB", mb(*done)),
+        Some(Progress::Verify) => "Verifying…".into(),
+        Some(Progress::Extract) => "Unpacking…".into(),
+        Some(Progress::Install) => "Installing…".into(),
+        Some(Progress::Run(_)) | None => busy.into(),
+    }
 }
 
 /// Open an https link in the default browser. False when the system could
@@ -524,6 +577,7 @@ impl Rustyard {
             query: String::new(),
             system_dark: true,
             busy: HashMap::new(),
+            progress: HashMap::new(),
             plans: HashMap::new(),
             dialog: None,
             show_tech: false,
@@ -587,6 +641,12 @@ impl Rustyard {
 
     fn receipt(&self, id: &str) -> Option<&Receipt> {
         self.receipts.iter().find(|r| r.id == id)
+    }
+
+    /// What is happening to `id` right now, if anything.
+    fn busy_label(&self, id: &str) -> Option<String> {
+        let busy = self.busy.get(id)?;
+        Some(progress_label(busy, self.progress.get(id)))
     }
 
     fn updates(&self) -> &[install::Update] {

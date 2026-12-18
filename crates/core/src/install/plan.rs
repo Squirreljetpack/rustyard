@@ -168,6 +168,10 @@ pub(crate) fn download_action(
 ) -> (Action, Verification) {
     let mut check = Check::default();
     if let Some(c) = assets::checksum_candidates(assets, &asset.name).first() {
+        // Only `<asset>.sha256` may be a bare hash. A file named after the
+        // stem (`tool-x86_64-pc-windows-msvc.sha256` for the `.zip`) can hash
+        // something else, such as the program inside, so its line must name
+        // the asset.
         let single = c.name.to_lowercase().starts_with(&asset.name.to_lowercase());
         check.checksum_file = Some((c.url.clone(), single));
     }

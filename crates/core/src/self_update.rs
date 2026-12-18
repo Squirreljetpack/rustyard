@@ -6,7 +6,7 @@
 //! checksum, and the new program must start before it takes over.
 
 use crate::assets::{self, Asset, Filter, Resolution};
-use crate::install::{self, Action, Cleanup, Progress};
+use crate::install::{self, Action, ChecksumFetch, Cleanup, Progress};
 use crate::paths::Paths;
 use crate::pkgmgr::{self, Manager, Task};
 use crate::platform::Platform;
@@ -313,11 +313,12 @@ pub fn update(
     fs::create_dir_all(&stage)?;
     let _cleanup = Cleanup(stage.clone());
     let dl = stage.join("download");
+    let sums = ChecksumFetch::start(&check);
     let sha = net::download(&url, &dl, &mut |done, total| {
         progress(Progress::Download { done, total })
     })?;
     progress(Progress::Verify);
-    if !install::verify(&check, &file_name, &sha)?.is_verified() {
+    if !sums.verify(&check, &file_name, &sha)?.is_verified() {
         bail!("{file_name} has no published checksum to check it against, so nothing was changed");
     }
     progress(Progress::Extract);
