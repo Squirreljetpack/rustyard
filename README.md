@@ -375,3 +375,11 @@ The Rust logo in `crates/rustyard/assets/` is © the Rust Foundation, from [rust
    <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=rustyardorg/rustyard&type=date&legend=top-left" />
  </picture>
 </a>
+
+## Contributors
+
+Thank you to everyone who has added an app, fixed a bug or improved Rustyard.
+
+<a href="https://github.com/rustyardorg/rustyard/graphs/contributors">
+  <img alt="Rustyard's contributors" src="https://contrib.rocks/image?repo=rustyardorg/rustyard" />
+</a>
