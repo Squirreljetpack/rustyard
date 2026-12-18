@@ -1,5 +1,4 @@
-//! The native interface (iced, software-rendered). All work that touches
-//! the network or disk runs on a short-lived thread; the UI never blocks.
+//! All work that touches the network or disk runs on a short-lived thread; the UI never blocks.
 
 mod actions;
 mod alternatives;
@@ -8,6 +7,7 @@ mod chrome;
 mod dialog;
 mod icons;
 mod library;
+mod own;
 mod settings;
 mod sidebar;
 mod smooth;
@@ -36,7 +36,6 @@ use std::time::{Duration, Instant};
 use style::Tone;
 
 const FILL: Length = Length::Fill;
-/// Width of the navigation sidebar.
 const SIDEBAR: f32 = 232.0;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -67,7 +66,6 @@ enum Page {
     Port,
 }
 
-/// Why software is being installed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Intent {
     /// Next to whatever is already here.
@@ -98,7 +96,6 @@ enum Dialog {
     Uninstall(Box<Receipt>),
 }
 
-/// Where an update of Rustyard itself stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OwnUpdate {
     Idle,
@@ -120,7 +117,6 @@ struct Found {
 #[derive(Debug, Clone)]
 enum Message {
     More,
-    /// The window's new width, for laying out card grids.
     Resized(f32),
     AutoUpdate(String, bool),
     AutoPlans(Vec<Result<Plan, String>>),
@@ -168,7 +164,10 @@ enum Message {
     /// “Not now” to the offer on Discover.
     SkipStartMenu,
     UpdateSelf,
+    /// What the update of Rustyard is doing; `None` as time passes.
+    OwnProgress(Option<install::Progress>),
     SelfUpdated(Result<(), String>),
+    ToggleOwnLog,
     Restart,
     StartMenuDone(Result<Own, String>),
     AddPath,
@@ -219,7 +218,8 @@ struct Rustyard {
     /// Rustyard's own Start menu entry; `None` where there is no Start menu.
     start_menu: Option<Own>,
     own_update: OwnUpdate,
-    /// This program's file, for updating and restarting it.
+    /// The latest update of Rustyard by itself, while it runs and after.
+    own_run: Option<own::OwnRun>,
     exe: Option<PathBuf>,
     /// What updates this copy when something else put it here. Looked up
     /// once: it reads the disk.
@@ -236,14 +236,12 @@ struct Rustyard {
     width: f32,
 }
 
-/// How long an open window waits before it looks for updates again.
 const RECHECK: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
 /// Discover results laid out at first. Keeps every frame (typing, scrolling,
 /// resizing, restoring the window) cheap however large the registry grows.
 const PAGE: usize = 20;
 
-/// Run `f` on its own thread and deliver its result as a message.
 fn work<T: Send + 'static>(
     f: impl FnOnce() -> T + Send + 'static,
     to: impl Fn(T) -> Message + Send + 'static,
@@ -300,8 +298,45 @@ fn progress_label(busy: &str, progress: Option<&Progress>) -> String {
         Some(Progress::Verify) => "Verifying…".into(),
         Some(Progress::Extract) => "Unpacking…".into(),
         Some(Progress::Install) => "Installing…".into(),
-        Some(Progress::Run(_)) | None => busy.into(),
+        Some(Progress::Run(_) | Progress::Output(_)) | None => busy.into(),
     }
+}
+
+/// Like [`work`], for work that reports as it goes: `f` gets a function to
+/// report with, and each report arrives as a message before the result.
+/// While it runs, `None` arrives every [`own::TICK`], so the window can show
+/// time passing.
+fn watch<P: Send + 'static, T: Send + 'static>(
+    f: impl FnOnce(&mut dyn FnMut(P)) -> T + Send + 'static,
+    report: impl Fn(Option<P>) -> Message + Send + 'static,
+    done: impl Fn(T) -> Message + Send + 'static,
+) -> Task<Message> {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    enum Event<P, T> {
+        Report(Option<P>),
+        Done(T),
+    }
+    let (tx, rx) = iced::futures::channel::mpsc::unbounded();
+    let running = Arc::new(AtomicBool::new(true));
+    let (ticks, ticking) = (tx.clone(), running.clone());
+    std::thread::spawn(move || {
+        while ticking.load(Ordering::Relaxed) && ticks.unbounded_send(Event::Report(None)).is_ok() {
+            std::thread::sleep(own::TICK);
+        }
+    });
+    std::thread::spawn(move || {
+        let reports = tx.clone();
+        let out = f(&mut |p| {
+            let _ = reports.unbounded_send(Event::Report(Some(p)));
+        });
+        running.store(false, Ordering::Relaxed);
+        let _ = tx.unbounded_send(Event::Done(out));
+    });
+    Task::run(rx, move |e| match e {
+        Event::Report(p) => report(p),
+        Event::Done(t) => done(t),
+    })
 }
 
 /// Open an https link in the default browser. False when the system could
@@ -356,7 +391,6 @@ fn open_url(url: &str) -> bool {
     }
 }
 
-/// "up to date" → "Up to date".
 fn capitalize(s: &str) -> String {
     let mut c = s.chars();
     c.next()
@@ -364,9 +398,19 @@ fn capitalize(s: &str) -> String {
         .unwrap_or_default()
 }
 
+/// "★ Star · 71k": how many have starred it already. Without a count, the
+/// label alone.
+fn star_label(label: &str, stars: u64) -> String {
+    if stars == 0 {
+        label.to_string()
+    } else {
+        format!("{label} · {}", short_number(stars))
+    }
+}
+
 fn short_number(n: u64) -> String {
     if n >= 1000 {
-        format!("{:.1}k", n as f64 / 1000.0)
+        format!("{:.1}k", n as f64 / 1000.0).replace(".0k", "k")
     } else {
         n.to_string()
     }
@@ -382,6 +426,20 @@ fn faint<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
     text(s).style(|t: &Theme| text::Style {
         color: Some(style::faint(t)),
     })
+}
+
+/// A label that must not be missed beside a name, as "Unofficial" or
+/// "Partly Rust": its colour, with an outline around it.
+fn pill<'a>(label: impl text::IntoFragment<'a>, tone: Tone) -> Element<'a, Message> {
+    container(text(label).size(11).font(style::SEMIBOLD))
+        .padding([1, 7])
+        .style(style::pill(tone))
+        .into()
+}
+
+/// "Partly Rust" and how much of the code is Rust.
+fn partly_rust<'a>(app: &App) -> Element<'a, Message> {
+    pill(format!("Partly Rust · {}%", app.meta.rust_percent), Tone::Rust)
 }
 
 /// A status word in its colour, without a pill around it.
@@ -404,8 +462,6 @@ fn checked(v: Verification) -> Tone {
     }
 }
 
-/// How closely an alternative matches what it replaces: a mark and the name.
-/// What it means shows while the mouse is over it.
 fn relation<'a>(rel: Relation) -> Element<'a, Message> {
     let direct = rel == Relation::Direct;
     let (name, meaning) = if direct {
@@ -430,7 +486,8 @@ fn relation<'a>(rel: Relation) -> Element<'a, Message> {
     tooltip(
         tag,
         container(text(meaning).size(12)).padding([7, 10]).style(style::hint),
-        tooltip::Position::Bottom,
+        // Beside the tag, not below it: below sits the note it explains.
+        tooltip::Position::Right,
     )
     .gap(6)
     .into()
@@ -492,10 +549,21 @@ fn logo<'a>(size: f32) -> Element<'a, Message> {
 
 const RUST_ANYTHING: &str = "https://github.com/erkamyaman/rust-anything";
 const CONTRIBUTING: &str = "https://github.com/rustyardorg/rustyard/blob/main/CONTRIBUTING.md";
+/// Rustyard's own repository, where people star it.
+const REPO: &str = "https://github.com/rustyardorg/rustyard";
+
+/// Opens a repository on GitHub, where the visitor stars it. Rustyard has no
+/// GitHub sign-in, so the click on Star happens on GitHub.
+fn star<'a>(label: impl text::IntoFragment<'a>, repository: &str) -> iced::widget::Button<'a, Message> {
+    button(text(label).size(13))
+        .padding([6, 14])
+        .style(style::secondary)
+        .on_press(Message::Url(repository.to_string()))
+}
 
 /// Featured swaps on Discover, by incumbent id. Each shows only if the
 /// registry still lists an alternative for it.
-const FEATURED: [&str; 4] = ["vscode", "grep", "tmux", "bash"];
+const FEATURED: [&str; 4] = rustyard_core::registry::FEATURED;
 
 /// The Discover headline: 36 pt bold. The R inside the Rust logo runs
 /// from 25.5% to 71.7% of the logo's height, so a logo of 18.6 / 0.462 px
@@ -580,6 +648,7 @@ impl Rustyard {
         let mut state = Rustyard {
             start_menu: own,
             own_update: OwnUpdate::Idle,
+            own_run: None,
             exe,
             managed,
             paths,
@@ -653,7 +722,6 @@ impl Rustyard {
         work(move || icons::load(&paths, &urls), Message::Icons)
     }
 
-    /// An application's logo, or its monogram when it has none.
     fn tile<'a>(&self, id: &str, name: &str, size: f32) -> Element<'a, Message> {
         let logo = self.index.app(id).and_then(|a| a.meta.icon.as_ref());
         match logo.and_then(|url| self.icons.get(url)?.as_ref()) {
@@ -693,7 +761,6 @@ impl Rustyard {
         replace::names(found)
     }
 
-    /// Whether to offer Replace for an app, installed or not.
     fn replaceable(&self, app: &App) -> bool {
         !self.old_names(app.id()).is_empty()
             && self
@@ -706,7 +773,6 @@ impl Rustyard {
         self_update::available(&self.index, VERSION).filter(|_| self.own_update != OwnUpdate::Done)
     }
 
-    /// What updates this copy of Rustyard, when it does not replace itself.
     fn own_managed(&self) -> Option<&self_update::Managed> {
         self.managed.as_ref()
     }
@@ -732,7 +798,7 @@ impl Rustyard {
                         bottom: 36.0,
                         left: 44.0,
                     })
-                    .width(FILL),
+                    .center_x(FILL),
             )
             .height(FILL),
         );
@@ -796,10 +862,18 @@ impl Rustyard {
 mod tests {
     use super::*;
 
-    /// An open Rustyard that has nothing installed. Its start tasks do not run.
+    /// Nothing installed; its start tasks do not run.
     fn opened() -> Rustyard {
         let dir = std::env::temp_dir().join(format!("rustyard-gui-test-{}", std::process::id()));
         Rustyard::boot_in(Paths::under(dir)).0
+    }
+
+    #[test]
+    fn star_buttons_show_how_many_starred_already() {
+        assert_eq!(star_label("★ Star", 71_234), "★ Star · 71.2k");
+        assert_eq!(star_label("★ Star", 136_000), "★ Star · 136k");
+        assert_eq!(star_label("★ Star", 512), "★ Star · 512");
+        assert_eq!(star_label("★ Star", 0), "★ Star");
     }
 
     #[test]

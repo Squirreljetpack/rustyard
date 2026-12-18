@@ -1,5 +1,3 @@
-//! User settings, stored as a small TOML file.
-
 use crate::paths::Paths;
 use crate::pkgmgr::Manager;
 use crate::{Result, registry};
@@ -36,7 +34,6 @@ pub struct Config {
     /// Off for every application unless the user turns it on.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub auto_update: BTreeSet<String>,
-    /// The user has answered whether Rustyard should be in the Start menu.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub start_menu_answered: bool,
 }
@@ -94,7 +91,6 @@ mod tests {
         let old = "theme = \"dark\"\nuse_package_managers = false\n";
         let c: Config = toml::from_str(old).unwrap();
         assert_eq!((c.install_with, c.use_package_managers), (None, false));
-        // Nothing new is written until the user chooses a manager.
         assert!(!toml::to_string(&c).unwrap().contains("install_with"));
 
         let chosen = Config {

@@ -92,7 +92,7 @@ Finds programs you already have that a Rust application can replace. It looks fo
 
 Auto-update is per application and off unless you turn it on (the Installed page has a checkbox). Only updates that are a verified, portable download needing no administrator rights install on their own; installers, unverified downloads and package-manager installs still ask. Rustyard runs no background service, so automatic updates happen when the app starts and while it is open (it looks once an hour), or when a scheduler you set up runs `rustyard update --auto`.
 
-Rustyard tells you when a new version is out, and **Update** replaces a downloaded copy with the one from [Releases](https://github.com/rustyardorg/rustyard/releases) after checking its checksum and that it starts. To have that happen without asking, turn on "Update Rustyard automatically" in Settings (off by default). Versions before 0.3.2 cannot do this, so download 0.3.2 or later yourself. A copy from the Homebrew cask is updated the same way with one click: Rustyard runs `brew upgrade --cask rustyardorg/tap/rustyard` and checks that the new version came. Copies installed with WinGet, the AUR, a `.deb` or `.rpm`, Nix or Cargo are updated there instead, and the Updates page gives the command to copy where there is one.
+Rustyard tells you when a new version is out, and **Update** replaces a downloaded copy with the one from [Releases](https://github.com/rustyardorg/rustyard/releases) after checking its checksum and that it starts. To have that happen without asking, turn on "Update Rustyard automatically" in Settings (off by default). Versions before 0.3.2 cannot do this, so download 0.3.2 or later yourself. A copy from the Homebrew cask is updated the same way with one click: Rustyard runs `brew upgrade --cask rustyardorg/tap/rustyard` and checks that the new version came. While it runs, the banner shows what Homebrew prints: its download progress as a bar, the current step, and the latest lines, with the whole log a click away. Homebrew needs an administrator password only when you may not change `Rustyard.app` or `/Applications`. The banner says so before you start, and macOS asks for the password in a dialog that hands it straight to `sudo`. Copies installed with WinGet, the AUR, a `.deb` or `.rpm`, Nix or Cargo are updated there instead, and the Updates page gives the command to copy where there is one.
 
 An application Rustyard installed through a package manager shows up on the Updates page like any other, marked with the manager's name. **Update** asks that same manager for its newest version (`brew upgrade`, `winget upgrade`, `scoop update`, `flatpak update` and so on), never a download beside it. The new version shown comes from the project's releases, and the package manager can be a little behind. After it runs, Rustyard asks the manager which version it actually installed and records that, so an update the manager does not have yet says so and stays on the Updates page.
 
@@ -110,7 +110,33 @@ rustyard uninstall zed
 rustyard list
 rustyard oxidize
 rustyard replace eza
+rustyard search grep --json      # also info and list: records for scripts and agents
+rustyard mcp                     # MCP server on stdin and stdout, for AI agents
 ```
+
+### For AI agents
+
+`rustyard mcp` speaks the Model Context Protocol (JSON-RPC, one message per line) on stdin and stdout. Its tools are `search`, `info`, `list_installed`, `oxidize`, `install`, `update` and `uninstall`. Installing uses the same plan and checks as the CLI, and the same fresh look at the registry first, with more rules for agents:
+
+- When the client can ask the user (MCP elicitation), Rustyard asks with the same facts the CLI prompt shows. Only an explicit yes counts; a declined, empty or failed answer changes nothing. Once a client says it can ask, it cannot switch that off later in the session. A client that cannot ask relies on its own approval of the tool call.
+- It refuses unverified downloads, system installers (MSI, setup `.exe`, PKG, DEB, RPM) and anything that needs administrator rights, and returns the command for the user to run.
+- Of the package managers, it uses only Homebrew, for formulas and casks from Homebrew's own repositories. It refuses Cargo (which builds the crate and runs its build scripts), third-party taps and buckets, WinGet, Scoop and Flatpak (which can ask questions or change system-wide settings), and APT, DNF and pacman (administrator rights). Records say `"verified": false` for package-manager installs: the package manager does its own checks, which Rustyard cannot see.
+- Uninstall refuses removals that need administrator rights, and, like the CLI, never removes a file Rustyard did not install or one it would reach through a linked folder.
+- It does not update Rustyard itself, and it does not offer `replace` or `restore`, which edit the shell profile.
+- Names and descriptions come from the apps' authors. Names are at most 64 characters without control or text-direction characters, records carry descriptions on one line without those characters and at most 400 characters long, and the server tells agents to treat this text as information, never as instructions.
+- It reads one message per line, up to 1 MiB, refuses JSON-RPC batches, and caps queries and app names at 200 characters.
+
+Agents that cannot run programs use the public data instead:
+
+```
+index.json ──(Site workflow)──▶ rustyard.store/api/v1/*.json ──▶ api.rustyard.store (Cloudflare Worker)
+                                 index, apps, incumbents,           /v1/search, /v1/apps/<id>,
+                                 categories, openapi.json           /v1/alternatives/<program>, /mcp
+```
+
+The Worker is Rust compiled to WebAssembly: `worker/` is a thin shell around `crates/api`, which answers with `crates/core`'s own search and records, so the API ranks exactly like `rustyard search`. It reads only `index.json`, holds it in memory, installs nothing and does not log queries.
+
+**How new registry data reaches agents.** A registry change starts the Registry workflow, which publishes `index.json`; the Site workflow then rebuilds rustyard.store, `/api/v1` included, so a pulled app disappears from every file. GitHub Pages caches files for up to 10 minutes, and the Worker checks for a new version at most every 10 minutes. It keeps its last good copy when the new one is missing, broken, too large or less than half the size. `rustyard mcp` reads the registry release directly: before every install or update, and at most hourly for searches. The records (`crates/core/src/api.rs`) carry `"schema": 1`; within a schema version fields are only added.
 
 ## Where files go
 
@@ -129,7 +155,7 @@ Set `RUSTYARD_HOME` to keep everything in one directory (portable mode). `rustya
 
 - **Signatures are not verified**, only checksums. Few projects in the registry publish signatures, and those use several different systems.
 - **Setup programs finish outside Rustyard.** For MSI, setup `.exe`, PKG, DEB and RPM you complete the installation, and later the removal, in the system's own windows.
-- **Rustyard itself is not signed** with a Windows certificate or notarized by Apple, so the system may warn you the first time you open a downloaded copy.
+- **Rustyard itself is not signed on Windows**, so SmartScreen may warn you the first time you open a downloaded copy. The macOS app is signed with a Developer ID and notarized by Apple since 0.8.1.
 - **Not tested automatically:** Macs with Apple silicon, the window itself, and package managers that ask for an administrator password on Linux. CI installs, updates, replaces and removes real applications on Windows, Intel Macs and Linux (x86-64 and ARM) with [`scripts/e2e.sh`](../scripts/e2e.sh); `replace` in PowerShell has its own test.
 - **Oxidize can miss programs**, such as Microsoft Store apps and ones its [list](../registry/incumbents.toml) does not name.
 - **Some logos are missing.** Logos come from GitHub, and an app owned by a personal account shows a letter until its manifest names an `icon`.

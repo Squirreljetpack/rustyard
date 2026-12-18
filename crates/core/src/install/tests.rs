@@ -352,7 +352,6 @@ fn updates_compare_versions() {
         ..r.clone()
     };
     assert!(updates(&index, &[current]).is_empty());
-    // A pulled release is not offered as an update.
     let mut pulled = index.clone();
     pulled.blocked.push(crate::policy::Block {
         app: "tool".into(),
@@ -443,7 +442,6 @@ fn package_installs_update_through_their_manager() {
     let err = plan_for(&a, &gone, &Config::default(), Some(&r), &[]).unwrap_err();
     assert!(err.0.contains("not available on this computer"), "{err}");
 
-    // A pulled application is not updated through its package manager either.
     let pulled = crate::policy::Block {
         app: "tool".into(),
         versions: vec![],
@@ -455,7 +453,6 @@ fn package_installs_update_through_their_manager() {
     assert!(err.0.contains("was pulled from Rustyard"), "{err}");
 }
 
-/// An app with a download for Linux, in WinGet, Scoop, APT and Homebrew's casks.
 fn packaged(binaries: &[&str]) -> App {
     let mut a = app(binaries);
     a.meta.latest_version = Some("v2.0.0".into());
@@ -501,7 +498,6 @@ fn receipt(method: Method) -> Receipt {
     }
 }
 
-/// The manager and package of a plan; `None` for a direct download.
 fn via(p: &Plan) -> Option<(Manager, &str, bool)> {
     match &p.action {
         Action::Package {

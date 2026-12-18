@@ -69,15 +69,10 @@ impl Method {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Verification {
-    /// Matched a checksum file published by the project.
     PublisherChecksum,
-    /// Matched a SHA-256 pinned in the reviewed registry manifest.
     RegistryPin,
-    /// Matched the SHA-256 GitHub recorded when the asset was uploaded.
     GithubDigest,
-    /// Delegated to a package manager, which does its own verification.
     PackageManager,
-    /// No checksum was available.
     Unverified,
 }
 
@@ -147,7 +142,8 @@ fn file(paths: &Paths, id: &str) -> Result<PathBuf> {
 
 pub fn load(paths: &Paths, id: &str) -> Option<Receipt> {
     let text = std::fs::read_to_string(file(paths, id).ok()?).ok()?;
-    toml::from_str(&text).ok()
+    // A receipt stored under another app's name is not this app's.
+    toml::from_str::<Receipt>(&text).ok().filter(|r| r.id == id)
 }
 
 pub fn load_all(paths: &Paths) -> Vec<Receipt> {
@@ -222,8 +218,11 @@ mod tests {
         // Receipts written before `sha256` existed still load.
         let old = toml::to_string(&Receipt { sha256: None, ..r }).unwrap();
         assert!(!old.contains("sha256"));
-        std::fs::write(paths.receipts.join("old.toml"), old).unwrap();
-        assert_eq!(load(&paths, "old").map(|r| r.sha256), Some(None));
+        std::fs::write(paths.receipts.join("ripgrep.toml"), &old).unwrap();
+        assert_eq!(load(&paths, "ripgrep").map(|r| r.sha256), Some(None));
+        // A receipt filed under another app's name is not that app's.
+        std::fs::write(paths.receipts.join("mismatch.toml"), old).unwrap();
+        assert!(load(&paths, "mismatch").is_none());
         std::fs::remove_dir_all(dir).ok();
     }
 }

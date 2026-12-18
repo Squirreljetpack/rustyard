@@ -1,6 +1,5 @@
-//! Rustyard's visual identity: quiet neutral surfaces in one plane, depth
-//! from fills rather than borders, and the logo orange (#FD5501) kept for
-//! primary actions and where you are. Green marks relations and success.
+//! Quiet neutral surfaces in one plane, and the logo orange (#FD5501) kept for primary actions
+//! and where you are.
 
 use iced::widget::{button, container, text_input};
 use iced::{Border, Color, Font, Shadow, Theme, color, font, theme::Palette};
@@ -19,7 +18,6 @@ const MONO_FAMILY: font::Family = font::Family::Name("Menlo");
 #[cfg(not(target_os = "macos"))]
 const MONO_FAMILY: font::Family = font::Family::Monospace;
 
-/// The interface font, also the application's default.
 pub const UI: Font = Font {
     family: SANS,
     ..Font::DEFAULT
@@ -48,13 +46,11 @@ pub const ROUND: f32 = 8.0;
 
 /// Neutral colours the iced palette has no slot for.
 pub struct Forge {
-    /// Cards, list rows on hover, soft buttons, fields.
     pub surface: Color,
     /// A surface under the pointer, and controls that sit on a surface.
     pub hover: Color,
     /// A control on a surface, under the pointer.
     pub raised: Color,
-    /// Hairlines: the sidebar edge, dialog borders.
     pub line: Color,
     /// The accent as text and small marks; darker in light mode to stay
     /// readable on white.
@@ -220,6 +216,8 @@ pub enum Tone {
     Warn,
     Danger,
     Neutral,
+    /// The orange of the Rust logo as text, for "Partly Rust".
+    Rust,
 }
 
 fn tone_color(theme: &Theme, tone: Tone) -> Color {
@@ -229,15 +227,14 @@ fn tone_color(theme: &Theme, tone: Tone) -> Color {
         Tone::Warn => p.warning,
         Tone::Danger => p.danger,
         Tone::Neutral => muted(theme),
+        Tone::Rust => accent(theme),
     }
 }
 
-/// The colour of a status word, as "Installed" in green.
 pub fn tone(theme: &Theme, tone: Tone) -> Color {
     tone_color(theme, tone)
 }
 
-/// How closely an alternative matches: green for direct, amber for partial.
 pub fn relation(theme: &Theme, direct: bool) -> Color {
     if direct {
         theme.palette().success
@@ -263,7 +260,6 @@ pub fn relation_dot(direct: bool) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-/// A tinted band behind a message, as the toast.
 pub fn tint(tone: Tone) -> impl Fn(&Theme) -> container::Style {
     move |theme| {
         let c = tone_color(theme, tone);
@@ -282,7 +278,22 @@ pub fn tint(tone: Tone) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-/// A small filled orange count, as on the Updates entry.
+/// Outlined, not filled, so it stands out without reading as a button.
+pub fn pill(tone: Tone) -> impl Fn(&Theme) -> container::Style {
+    move |theme| {
+        let c = tone_color(theme, tone);
+        container::Style {
+            text_color: Some(c),
+            border: Border {
+                color: c,
+                width: 1.0,
+                radius: 10.0.into(),
+            },
+            ..container::Style::default()
+        }
+    }
+}
+
 pub fn count(theme: &Theme) -> container::Style {
     container::Style {
         text_color: Some(forge(theme).on_primary),
@@ -362,7 +373,6 @@ pub fn secondary(theme: &Theme, status: button::Status) -> button::Style {
     }
 }
 
-/// Destructive actions read as red text and fill only on hover.
 pub fn danger(theme: &Theme, status: button::Status) -> button::Style {
     let c = theme.palette().danger;
     button::Style {
@@ -403,7 +413,6 @@ pub fn swap(theme: &Theme, status: button::Status) -> button::Style {
     }
 }
 
-/// A list row: invisible until the pointer is over it.
 pub fn row(theme: &Theme, status: button::Status) -> button::Style {
     button::Style {
         background: hovered(status).then(|| forge(theme).surface.into()),
@@ -430,7 +439,6 @@ pub fn pick_row(theme: &Theme, status: button::Status) -> button::Style {
     }
 }
 
-/// A text-only button in muted ink, as "Details" on Oxidize.
 pub fn quiet(theme: &Theme, status: button::Status) -> button::Style {
     button::Style {
         background: hovered(status).then(|| forge(theme).raised.into()),
@@ -478,6 +486,30 @@ pub fn bar(theme: &Theme) -> container::Style {
             color: Color::from_rgba(0.0, 0.0, 0.0, 0.25),
             offset: iced::Vector::new(0.0, 8.0),
             blur_radius: 28.0,
+        },
+        ..container::Style::default()
+    }
+}
+
+/// The groove a progress bar fills.
+pub fn track(theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(forge(theme).raised.into()),
+        border: Border {
+            radius: 3.0.into(),
+            ..Border::default()
+        },
+        ..container::Style::default()
+    }
+}
+
+/// What fills a progress bar.
+pub fn meter(theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(theme.palette().primary.into()),
+        border: Border {
+            radius: 3.0.into(),
+            ..Border::default()
         },
         ..container::Style::default()
     }

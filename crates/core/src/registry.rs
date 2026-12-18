@@ -47,6 +47,10 @@ pub fn bundled() -> String {
     json
 }
 
+/// Popular swaps the app and the website show first, by incumbent id. Each
+/// shows only if the registry still lists an alternative for it.
+pub const FEATURED: [&str; 4] = ["vscode", "grep", "tmux", "bash"];
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Index {
     pub schema: u32,
@@ -112,7 +116,6 @@ pub struct Meta {
     pub partial_rust: bool,
 }
 
-/// Rust must make up at least this share of a repository's code.
 pub const MIN_RUST_PERCENT: u8 = 30;
 
 /// How much of a repository is Rust, judged from GitHub's bytes per language.
@@ -186,20 +189,16 @@ impl App {
     pub fn supports(&self, os: Os) -> bool {
         self.meta.platforms.contains(&os)
     }
-    /// The service this is an unofficial client for, if it is one.
     pub fn unofficial(&self) -> Option<&str> {
         self.meta.unofficial.as_deref().or(self.manifest.unofficial.as_deref())
     }
-    /// One sentence for people deciding whether to install it.
     pub fn unofficial_note(&self) -> Option<String> {
         self.unofficial()
             .map(|s| format!("Unofficial {s} client: not made or approved by {s}."))
     }
-    /// Rust is only its second largest language. See [`Meta::partial_rust`].
     pub fn partial_rust(&self) -> bool {
         self.meta.partial_rust
     }
-    /// One sentence for people deciding whether to install it.
     pub fn partial_rust_note(&self) -> Option<String> {
         self.partial_rust().then(|| {
             format!(
@@ -271,7 +270,6 @@ impl Index {
         self.blocked.iter().find(|b| b.covers(id, version, sha256))
     }
 
-    /// Installed copies that maintainers pulled, with the block that covers each.
     pub fn blocked_installs<'a>(
         &'a self,
         installed: &'a [receipts::Receipt],
@@ -291,13 +289,10 @@ impl Index {
         self.incumbents.iter().find(|i| i.matches_normalized(&n))
     }
 
-    /// Display name of what an `alternatives_to` entry refers to.
     pub fn incumbent_name<'a>(&'a self, alt: &'a str) -> &'a str {
         self.incumbent(alt).map(|i| i.name.as_str()).unwrap_or(alt)
     }
 
-    /// Rust applications that replace the given incumbent. Apps that are
-    /// only partly Rust come after the rest.
     pub fn alternatives_for(&self, inc: &Incumbent) -> Vec<(&App, Relation, Option<&str>)> {
         let mut out: Vec<_> = self
             .apps
@@ -479,7 +474,6 @@ mod tests {
         }
         let old: OldIndex = serde_json::from_str(&json).unwrap();
         assert_eq!(old.apps.len(), index.apps.len());
-        // Installed copies are matched by version or by the download's digest.
         let receipt = |version: &str, sha256: Option<&str>| receipts::Receipt {
             id: "foo".into(),
             name: "Foo".into(),
@@ -508,7 +502,6 @@ mod tests {
         let hits = parsed.blocked_installs(&installed);
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[1].0.version, "v1.3.0");
-        // Nothing blocked: the field is left out.
         index.blocked.clear();
         assert!(!serde_json::to_string(&index).unwrap().contains("\"blocked\""));
     }

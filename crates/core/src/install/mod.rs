@@ -51,11 +51,16 @@ use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Progress {
-    Download { done: u64, total: u64 },
+    Download {
+        done: u64,
+        total: u64,
+    },
     Verify,
     Extract,
     Install,
     Run(String),
+    /// What the command started by `Run` has printed so far.
+    Output(crate::console::Output),
 }
 
 /// Removes the staging directory however `execute` ends.
@@ -196,7 +201,7 @@ fn keeps_promise(planned: Verification, actual: Verification, file_name: &str) -
     Ok(())
 }
 
-/// Run the plan. `interactive` is true when a terminal is attached (CLI).
+/// `interactive` is true when a terminal is attached (CLI).
 pub fn execute(
     plan: &Plan,
     app: &App,
@@ -371,7 +376,6 @@ pub fn execute(
     Ok(receipt)
 }
 
-/// What uninstalling did, for the user.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Removal {
     pub removed: Vec<PathBuf>,

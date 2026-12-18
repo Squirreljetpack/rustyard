@@ -19,13 +19,16 @@ path = "src/bin/rustyard-site.rs"
 required-features = ["site"]
 
 [features]
+default = ["net"]
+# Off for the Cloudflare Worker (WebAssembly).
+net = ["dep:reqwest"]
 site = ["dep:image"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1"
-reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"], optional = true }
 sha2 = "0.11"
 dirs = "6"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
@@ -37,6 +40,11 @@ image = { version = "0.25", optional = true, default-features = false, features 
 
 [build-dependencies]
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+
+[target.'cfg(unix)'.dependencies]
+# A pseudo-terminal for package managers, which draw progress only on one,
+# and whether this user may change a file.
+libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 # Start menu shortcuts (IShellLink). Already in the tree through iced.

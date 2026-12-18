@@ -1,5 +1,13 @@
 # Contributing
 
+## Why list your app
+
+- People find it by the program they already use. Someone who types `vscode` or `grep` sees your app next to the one they want to leave.
+- They install it with one click on Windows, macOS and Linux, from your own GitHub releases.
+- Every app page, on [rustyard.store](https://rustyard.store) and in the desktop app, has a **★ Star on GitHub** button that opens your repository. People who installed your app also see a line asking them to star it.
+
+Rustyard has no telemetry, so it doesn't count those clicks. You see them as stars on your repository.
+
 ## Add an application
 
 1. Create `registry/apps/<id>.toml`. The file name is the application's id: lowercase letters, digits, `-`, `_`, `.`, starting with a letter or digit.
@@ -33,6 +41,12 @@ CI rejects a manifest when:
 - another manifest already lists the same repository or a name that differs only in case and punctuation;
 - release-asset matching is ambiguous on any platform;
 - no platform has any installation method.
+
+### Releases
+
+Rustyard offers a new release only once it has been out for three days. Until then it offers your previous stable release, and it looks for that release among your 20 newest releases on GitHub, pre-releases included. If more than 19 pre-releases sit above your latest stable release, Rustyard cannot find the previous one and offers the new release as soon as it is published, with no wait.
+
+So keep your stable releases within your 20 newest. If you publish a nightly on every push, publish it as one rolling pre-release whose files you replace, or delete old nightlies so fewer than 20 sit above your latest stable release. `check` shows which release Rustyard offers: if it prints `no older release qualifies` while you have older stable releases, they are out of reach.
 
 ### Describing alternatives honestly
 
@@ -159,9 +173,13 @@ scripts/macos-app.sh v0.3.1 target/aarch64-apple-darwin/release/rustyard target/
 
 The bundle is ad-hoc signed unless `MACOS_SIGN_IDENTITY` names a Developer ID Application identity in your keychain. With it, the script also notarizes and staples the app when it has credentials: `NOTARY_PROFILE` (saved with `xcrun notarytool store-credentials`), or an App Store Connect API key in `NOTARY_KEY_PATH`, `NOTARY_KEY_ID` and `NOTARY_ISSUER_ID`. The Release workflow takes these from the `MACOS_CERTIFICATE_P12` (base64), `MACOS_CERTIFICATE_PASSWORD`, `APPLE_API_KEY_P8`, `APPLE_API_KEY_ID` and `APPLE_API_ISSUER_ID` secrets, and ad-hoc signs when they are missing.
 
-The workspace has two crates: `rustyard-core` (registry, search, asset resolution, installation engine, and the `rustyard-registry` CI tool) and `rustyard` (CLI and iced GUI). The GUI draws with the GPU (wgpu) so scrolling stays smooth, and falls back to iced's software renderer (tiny-skia) where no GPU is available. The GPU path costs about 200 MB of mostly driver memory; see [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
+The workspace has three crates: `rustyard-core` (registry, search, asset resolution, installation engine, and the `rustyard-registry` CI tool), `rustyard` (CLI and iced GUI) and `rustyard-api` (what api.rustyard.store answers; `worker/` runs it on Cloudflare Workers). The GUI draws with the GPU (wgpu) so scrolling stays smooth, and falls back to iced's software renderer (tiny-skia) where no GPU is available. The GPU path costs about 200 MB of mostly driver memory; see [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 
 Dependencies and why each is here: `iced` (native UI), `reqwest` with rustls (HTTPS), `serde`/`serde_json`/`toml` (index, manifests, receipts), `clap` (CLI), `sha2` (checksums), `zip`, `tar`, `flate2`, `lzma-rust2` (archives, pure Rust), `dirs` (platform directories), `image` (logos, PNG and JPEG only), `windows` (Start menu shortcuts, Windows only). Tokio is not a direct dependency; background work in the GUI runs on short-lived threads.
+
+### Public records
+
+`crates/core/src/api.rs` defines the JSON that `--json`, `rustyard mcp`, rustyard.store/api/v1 and the Worker return. Other people's programs read it. Within `api::SCHEMA` you may add fields, never rename or remove one; update `site/openapi.json` in the same change. The Worker on api.rustyard.store compiles `crates/core` to WebAssembly through `crates/api`, so core must keep building with `--no-default-features --target wasm32-unknown-unknown` (no network client, no processes): the Worker workflow checks it.
 
 ## Releases
 

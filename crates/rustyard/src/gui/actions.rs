@@ -1,9 +1,6 @@
-//! What happens when the user does something, and the work behind it.
-
 use super::*;
 
 impl Rustyard {
-    /// Install or update approved plans in the background.
     pub(super) fn run_plans(
         &mut self,
         plans: Vec<Plan>,
@@ -89,13 +86,14 @@ impl Rustyard {
             return Task::none();
         }
         self.own_update = OwnUpdate::Running;
-        self.progress.remove(self_update::ID);
+        self.own_run = Some(own::OwnRun::new());
         let (paths, platform) = (self.paths.clone(), self.host.platform);
-        work_reporting(
-            move |send| {
-                let mut progress = throttled(self_update::ID, send);
-                self_update::update(&release, platform, &exe, &paths, false, &mut progress).map_err(|e| e.to_string())
+        watch(
+            move |report| {
+                self_update::update(&release, platform, &exe, &paths, false, &mut |p| report(p))
+                    .map_err(|e| e.to_string())
             },
+            Message::OwnProgress,
             Message::SelfUpdated,
         )
     }
@@ -122,8 +120,6 @@ impl Rustyard {
         self.notice = Some((msg.into(), error));
     }
 
-    /// Work out how to install `id`, for its page.
-    /// The receipt decides how an installed app is updated.
     fn plan(&self, id: String) -> Task<Message> {
         let Some(app) = self.index.app(&id).cloned().filter(|_| !self.plans.contains_key(&id)) else {
             return Task::none();
@@ -143,7 +139,6 @@ impl Rustyard {
         }
     }
 
-    /// Download the registry if it changed.
     fn sync(&mut self) -> Task<Message> {
         if self.syncing {
             return Task::none();
@@ -553,13 +548,29 @@ impl Rustyard {
             }
             Message::SkipStartMenu => self.answer_start_menu(),
             Message::UpdateSelf => return self.update_self(),
-            Message::SelfUpdated(r) => match r {
-                Ok(()) => self.own_update = OwnUpdate::Done,
-                Err(e) => {
-                    self.own_update = OwnUpdate::Idle;
-                    self.notify(format!("Rustyard was not updated: {e}"), true);
+            Message::OwnProgress(p) => {
+                if let Some(run) = &mut self.own_run {
+                    run.take(p);
                 }
-            },
+            }
+            Message::ToggleOwnLog => {
+                if let Some(run) = &mut self.own_run {
+                    run.open = !run.open;
+                }
+            }
+            Message::SelfUpdated(r) => {
+                if let Some(run) = &mut self.own_run {
+                    run.end(r.clone());
+                }
+                match r {
+                    Ok(()) => self.own_update = OwnUpdate::Done,
+                    // The banner has the whole story; this reaches other pages.
+                    Err(_) => {
+                        self.own_update = OwnUpdate::Idle;
+                        self.notify("Rustyard was not updated. Updates shows what went wrong.", true);
+                    }
+                }
+            }
             Message::Restart => {
                 let started = self.exe.as_ref().map(|exe| std::process::Command::new(exe).spawn());
                 match started {

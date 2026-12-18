@@ -24,7 +24,6 @@ pub struct Paths {
     pub receipts: PathBuf,
     pub staging: PathBuf,
     pub downloads: PathBuf,
-    /// macOS `.app` bundles.
     pub mac_apps: PathBuf,
     /// Launcher entries: Linux `.desktop` files, Windows Start menu shortcuts.
     pub desktop_entries: PathBuf,
@@ -95,7 +94,6 @@ impl Paths {
         ]
     }
 
-    /// `path` is strictly inside a managed root and has no `..` components.
     pub fn is_managed(&self, path: &Path) -> bool {
         if path.components().any(|c| matches!(c, Component::ParentDir)) {
             return false;
@@ -103,6 +101,28 @@ impl Paths {
         self.managed_roots()
             .iter()
             .any(|root| path.starts_with(root) && path != *root)
+    }
+
+    /// A folder between the managed root and `path` is a symbolic link, so
+    /// the path text says "inside" while the file is somewhere else. The
+    /// roots (`~/.local/bin`, `~/Applications`) are shared with other
+    /// programs, so Rustyard never removes a file reached that way. The root
+    /// itself may be a link (dotfiles often make it one).
+    pub fn reached_through_link(&self, path: &Path) -> bool {
+        let Some(root) = self.managed_roots().into_iter().find(|r| path.starts_with(r)) else {
+            return false;
+        };
+        let mut dir = path.parent();
+        while let Some(d) = dir {
+            if d == root || !d.starts_with(root) {
+                return false;
+            }
+            if std::fs::symlink_metadata(d).is_ok_and(|m| m.file_type().is_symlink()) {
+                return true;
+            }
+            dir = d.parent();
+        }
+        false
     }
 }
 
@@ -119,5 +139,21 @@ mod tests {
         assert!(!p.is_managed(Path::new("/r/bin/../../etc/passwd")));
         assert!(!p.is_managed(Path::new("/usr/bin/grep")));
         assert!(!p.is_managed(Path::new("/r/receipts/x.toml")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_folder_inside_a_root_is_not_followed() {
+        let dir = std::env::temp_dir().join(format!("rustyard-test-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let p = Paths::under(dir.join("home"));
+        std::fs::create_dir_all(&p.bin).unwrap();
+        std::fs::create_dir_all(dir.join("outside")).unwrap();
+        std::os::unix::fs::symlink(dir.join("outside"), p.bin.join("linkdir")).unwrap();
+        std::fs::create_dir_all(p.apps.join("zed")).unwrap();
+        assert!(p.reached_through_link(&p.bin.join("linkdir/victim.txt")));
+        assert!(!p.reached_through_link(&p.bin.join("rg")));
+        assert!(!p.reached_through_link(&p.apps.join("zed/zed")));
+        std::fs::remove_dir_all(dir).ok();
     }
 }

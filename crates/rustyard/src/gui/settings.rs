@@ -1,11 +1,9 @@
-//! Settings.
-
 use super::*;
 use iced::widget::column;
+use rustyard_core::credits;
 
 impl Rustyard {
     pub(super) fn settings(&self) -> Element<'_, Message> {
-        // System / Dark / Light as one segmented control.
         let segment = |label: &'static str, c: ThemeChoice| {
             button(text(label).size(13))
                 .padding([5, 14])
@@ -22,7 +20,6 @@ impl Rustyard {
         )
         .padding(3)
         .style(style::segments);
-        // One setting: what it is on the left, its control on the right.
         let setting = |title: String, notes: Vec<text::Text<'static>>, control: Option<Element<'static, Message>>| {
             let mut info = column![text(title).size(14)].spacing(3).width(FILL);
             for n in notes {
@@ -73,8 +70,7 @@ impl Rustyard {
                 ),
             )
         });
-        // How new apps are installed, as another segmented control. It has its
-        // own line, since some computers have many package managers.
+        // Its own line, since some computers have many package managers.
         let choice = self.config.install_with;
         // A chosen manager stays visible when it has gone.
         let missing = choice.filter(|m| !self.host.has(*m));
@@ -190,12 +186,35 @@ impl Rustyard {
                     )
                     .size(11),
                 ],
-                None,
+                Some(star("★ Star Rustyard", REPO).into()),
             ),
+                self.credits(),
                 auto_update,
             ]),
         ]
         .spacing(12)
         .into()
+    }
+
+    /// Who makes Rustyard: a name per line with links to their profiles.
+    fn credits(&self) -> Element<'static, Message> {
+        let link = |label: &'static str, url: &'static str| {
+            button(text(label).size(12))
+                .padding(0)
+                .style(style::link)
+                .on_press(Message::Url(url.into()))
+        };
+        let mut people = column![text("Made by").size(14), muted(credits::summary()).size(12)].spacing(6);
+        for p in credits::PEOPLE {
+            let mut r = row![text(p.name).size(13).width(180)]
+                .spacing(12)
+                .align_y(Alignment::Center);
+            if let Some(l) = p.linkedin {
+                r = r.push(link("LinkedIn", l));
+            }
+            r = r.push(link("GitHub", p.github));
+            people = people.push(r);
+        }
+        people.into()
     }
 }

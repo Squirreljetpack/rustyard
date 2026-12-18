@@ -69,7 +69,7 @@ Linux needs glibc 2.35 or later and X11 or Wayland. Every file has a `.sha256` n
 <details>
 <summary>Notes for macOS and NixOS</summary>
 
-**macOS.** The app is ad-hoc signed but not notarized by Apple, so the cask clears the quarantine flag after installing. If you download the zip yourself, right-click `Rustyard.app` and choose **Open** the first time.
+**macOS.** Since 0.8.1 the app is signed with a Developer ID and notarized by Apple, so it opens like any other app, from Homebrew or from the downloaded zip.
 
 **NixOS.** Add `inputs.rustyard.url = "github:rustyardorg/rustyard";` to your flake and `inputs.rustyard.packages.${pkgs.stdenv.hostPlatform.system}.default` to `environment.systemPackages`. Most applications Rustyard installs are built for other Linux systems and need [`programs.nix-ld.enable = true;`](https://github.com/nix-community/nix-ld) to run.
 
@@ -77,7 +77,7 @@ Linux needs glibc 2.35 or later and X11 or Wayland. Every file has a `.sha256` n
 
 ### Updates
 
-Rustyard tells you when a new version is out. A downloaded copy [updates itself](docs/HOW-IT-WORKS.md#updates). A copy from the Homebrew cask updates with one click: Rustyard runs `brew upgrade --cask rustyardorg/tap/rustyard` for you. Other package managers update there, and the Updates page gives the command to copy: `winget upgrade --exact --id Rustyard.Rustyard`, `yay -Syu`, `nix profile upgrade rustyard`, or the new `.deb` or `.rpm`.
+Rustyard tells you when a new version is out. A downloaded copy [updates itself](docs/HOW-IT-WORKS.md#updates). A copy from the Homebrew cask updates with one click: Rustyard runs `brew upgrade --cask rustyardorg/tap/rustyard` for you and shows its progress as it goes. Other package managers update there, and the Updates page gives the command to copy: `winget upgrade --exact --id Rustyard.Rustyard`, `yay -Syu`, `nix profile upgrade rustyard`, or the new `.deb` or `.rpm`.
 
 ### Let an AI assistant install it
 
@@ -117,16 +117,61 @@ rustyard replace eza       # `ls` opens eza; `rustyard restore eza` undoes it
 rustyard uninstall zed
 ```
 
-`rustyard --help` lists the rest.
+`rustyard --help` lists the rest. Add `--json` to `search`, `info` or `list` for output that scripts and agents can read.
+
+## Use with AI agents
+
+Claude Code, Codex, Cursor and other agents can search Rustyard and install apps through it.
+
+**On your computer.** Rustyard has an MCP server built in. It can search, show details, list what Rustyard installed, scan for programs with a Rust alternative, and install, update or uninstall apps. Each change needs your approval. It refuses downloads without a checksum, system installers, anything that needs administrator rights and package managers other than Homebrew, and gives the command to run yourself instead.
+
+```bash
+claude mcp add rustyard -- rustyard mcp
+```
+
+For Codex, add this to `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.rustyard]
+command = "rustyard"
+args = ["mcp"]
+```
+
+**On the web.** `https://api.rustyard.store/mcp` is a read-only MCP server for agents that cannot run programs, such as claude.ai and ChatGPT. The same host has a search API (`/v1/search?q=postman`), and [rustyard.store/api/v1](https://rustyard.store/agents/) has the whole registry as JSON. No key, and queries are not logged. See [rustyard.store/agents](https://rustyard.store/agents/).
+
+## Rewrite your own app in Rust
+
+No Rust alternative for a program you use? You can write one. [Rust Anything](https://github.com/erkamyaman/rust-anything) by [Erkam Yaman](https://github.com/erkamyaman) records what a program does, replays the same inputs against your Rust port and shows where the two differ. It works on TypeScript, JavaScript, Python, Go, C, Ruby, Java, Kotlin, PHP, C#, PowerShell and Swift, from one slow function up to a whole app. We use it for every Rust rewrite in this repository.
+
+```bash
+cargo install rust-anything
+rust-anything analyze .     # which parts to move first
+```
+
+Start with its [README](https://github.com/erkamyaman/rust-anything#readme) and [porting guide](https://github.com/erkamyaman/rust-anything/blob/main/docs/porting-guide.md). It also ships a skill and an MCP server for Claude Code, Codex and other agents.
 
 ## Learn more
 
 - [How Rustyard works](docs/HOW-IT-WORKS.md): the registry, install methods, security, Replace and Oxidize, where files go, known limitations
-- [Add an application](CONTRIBUTING.md#add-an-application) or [work on Rustyard](CONTRIBUTING.md#work-on-rustyard-itself)
+- [Add an application](CONTRIBUTING.md#add-an-application) or [work on Rustyard](CONTRIBUTING.md#work-on-rustyard-itself). Every app page has a ★ Star on GitHub button, so people who find your app here go straight to your repository to star it. [Why list your app](CONTRIBUTING.md#why-list-your-app)
 - [Performance targets](docs/PERFORMANCE.md) · [Packaging](packaging/README.md) · [Report a vulnerability](SECURITY.md)
+
+## Who makes Rustyard
+
+Rustyard is a team effort by Einar Holt ([LinkedIn](https://www.linkedin.com/in/einarholt), [GitHub](https://github.com/byggmesterPRO)), Mikkel Skretteberg ([LinkedIn](https://www.linkedin.com/in/mikkelskretteberg/), [GitHub](https://github.com/mskre)) and Oscar Westbye ([LinkedIn](https://www.linkedin.com/in/oscar-gangstad-westbye-3b2831250/), [GitHub](https://github.com/Oscar-west)), AI engineers at [Wybe Robotics](https://wybe.me). Einar Holt started the project in December 2026. [More about us](https://rustyard.store/about/).
 
 ## License
 
 MIT. See [LICENSE](LICENSE).
 
 The Rust logo in `crates/rustyard/assets/` is © the Rust Foundation, from [rust-lang/rust-artwork](https://github.com/rust-lang/rust-artwork), under [CC-BY 4.0](https://creativecommons.org/licenses/by/4.0/). Rustyard converts it and fills it with its orange accent to show it as the "R" of "Rust". Rustyard is an independent project, not affiliated with or endorsed by the Rust Foundation. See the [Rust trademark policy](https://rustfoundation.org/policy/rust-trademark-policy/).
+
+## Star History
+
+<a href="https://www.star-history.com/?repos=rustyardorg%2Frustyard&type=date&legend=top-left">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=rustyardorg/rustyard&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=rustyardorg/rustyard&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=rustyardorg/rustyard&type=date&legend=top-left" />
+ </picture>
+</a>

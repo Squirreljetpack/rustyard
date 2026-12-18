@@ -1,9 +1,12 @@
 //! Rustyard core: registry, search, release-asset resolution and the
 //! installation engine. The GUI and CLI are thin layers over this crate.
 
+pub mod api;
 pub mod archive;
 pub mod assets;
 pub mod config;
+pub mod console;
+pub mod credits;
 pub mod github;
 pub mod install;
 pub mod manifest;
@@ -25,7 +28,6 @@ pub mod wildcard;
 
 use std::fmt;
 
-/// One error type for the whole crate: a human-readable message.
 /// Rustyard reports errors to people, not to other programs, so a
 /// message is all callers need.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,6 +53,7 @@ impl From<std::io::Error> for Error {
     }
 }
 
+#[cfg(feature = "net")]
 impl From<reqwest::Error> for Error {
     fn from(e: reqwest::Error) -> Self {
         Error(format!("network error: {e}"))
@@ -77,7 +80,6 @@ impl From<toml::ser::Error> for Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Shorthand for `Err(Error::new(format!(...)))`.
 #[macro_export]
 macro_rules! bail {
     ($($arg:tt)*) => { return Err($crate::Error::new(format!($($arg)*))) };

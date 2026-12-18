@@ -1,5 +1,3 @@
-//! The optional command-line interface. Same engine as the GUI.
-
 use clap::{Parser, Subcommand};
 use rustyard_core::config::Config;
 use rustyard_core::install::{self, Host, Progress};
@@ -9,7 +7,7 @@ use rustyard_core::pkgmgr::{Manager, Task};
 use rustyard_core::platform::Os;
 use rustyard_core::receipts::{self, Method};
 use rustyard_core::registry::{self, Index};
-use rustyard_core::{Result, bail, oxidize, pathenv, replace, search, self_update, version};
+use rustyard_core::{Result, api, bail, oxidize, pathenv, replace, search, self_update, version};
 use std::io::{IsTerminal, Write};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -24,9 +22,19 @@ pub struct Cli {
 #[derive(Subcommand)]
 pub enum Command {
     /// Search applications, or what they replace ("vscode", "grep").
-    Search { query: Vec<String> },
+    Search {
+        query: Vec<String>,
+        /// Print the results as JSON, for scripts and AI agents.
+        #[arg(long)]
+        json: bool,
+    },
     /// Show details about an application.
-    Info { app: String },
+    Info {
+        app: String,
+        /// Print the details as JSON, for scripts and AI agents.
+        #[arg(long)]
+        json: bool,
+    },
     /// Install an application next to what you already have.
     Install {
         app: String,
@@ -77,7 +85,11 @@ pub enum Command {
         yes: bool,
     },
     /// List installed applications.
-    List,
+    List {
+        /// Print the list as JSON, for scripts and AI agents.
+        #[arg(long)]
+        json: bool,
+    },
     /// Find software on this computer that has a Rust alternative.
     Oxidize,
     /// Download the latest registry.
@@ -88,20 +100,26 @@ pub enum Command {
         #[arg(long)]
         add: bool,
     },
+    /// Serve the Model Context Protocol on stdin and stdout, so AI agents
+    /// (Claude Code, Codex, Cursor) can search and install through Rustyard.
+    Mcp,
     /// Open the graphical interface (the default with no command).
     Gui,
 }
 
-struct Ctx {
-    paths: Paths,
-    config: Config,
-    host: Host,
-    index: Index,
+pub(crate) struct Ctx {
+    pub(crate) paths: Paths,
+    pub(crate) config: Config,
+    pub(crate) host: Host,
+    pub(crate) index: Index,
 }
 
 impl Ctx {
     fn new() -> Result<Ctx> {
-        let paths = Paths::detect()?;
+        Ctx::with_paths(Paths::detect()?)
+    }
+
+    pub(crate) fn with_paths(paths: Paths) -> Result<Ctx> {
         let config = Config::load(&paths);
         let host = Host::detect().ok_or_else(|| rustyard_core::Error::new("unsupported operating system"))?;
         let index = registry::load(&paths);
@@ -115,7 +133,7 @@ impl Ctx {
 
     /// Refresh the registry before operations that install software.
     /// Offline is fine: the cached registry is used.
-    fn sync(&mut self, quiet: bool) {
+    pub(crate) fn sync(&mut self, quiet: bool) {
         match registry::sync(&self.paths, &self.config.registry_url, &self.index) {
             Ok(registry::SyncOutcome::Updated(i)) => {
                 if !quiet {
@@ -133,7 +151,6 @@ impl Ctx {
         self.warn_pulled();
     }
 
-    /// Tell the user about installed copies that maintainers pulled.
     fn warn_pulled(&self) {
         let installed = receipts::load_all(&self.paths);
         for (r, b) in self.index.blocked_installs(&installed) {
@@ -148,18 +165,17 @@ impl Ctx {
         }
     }
 
-    fn app(&self, name: &str) -> Result<&registry::App> {
+    pub(crate) fn app(&self, name: &str) -> Result<&registry::App> {
         resolve(&self.index, name, self.host.platform.os)
     }
 
     /// The id an installed app's receipt is stored under. Accepts the same
     /// names as `install` (display name, binary).
-    fn installed_id(&self, name: &str) -> String {
+    pub(crate) fn installed_id(&self, name: &str) -> String {
         installed_id(&self.paths, &self.index, name, self.host.platform.os)
     }
 }
 
-/// Find an application by id, display name or binary name.
 fn resolve<'a>(index: &'a Index, name: &str, os: Os) -> Result<&'a registry::App> {
     if let Some(a) = index.app(name) {
         return Ok(a);
@@ -206,7 +222,6 @@ fn progress(p: Progress) {
     static LAST: AtomicU64 = AtomicU64::new(0);
     match p {
         Progress::Download { done, total } => {
-            // Redraw at most every 512 KiB, and at the end.
             let last = LAST.load(Ordering::Relaxed);
             if done < last {
                 LAST.store(0, Ordering::Relaxed);
@@ -228,10 +243,11 @@ fn progress(p: Progress) {
         Progress::Extract => eprintln!("  extracting"),
         Progress::Install => eprintln!("  installing"),
         Progress::Run(cmd) => eprintln!("  running: {cmd}"),
+        // The command shares the terminal and prints there itself.
+        Progress::Output(_) => {}
     }
 }
 
-/// Update Rustyard itself.
 fn update_self(ctx: &Ctx, yes: bool) -> Result<()> {
     let Some(release) = self_update::available(&ctx.index, VERSION) else {
         println!("Rustyard {VERSION} is the newest version.");
@@ -319,10 +335,15 @@ pub fn run(cmd: Command) -> Result<()> {
     let mut ctx = Ctx::new()?;
     match cmd {
         Command::Gui => unreachable!(),
-        Command::Search { query } => {
+        Command::Mcp => return crate::mcp::serve(ctx),
+        Command::Search { query, json } => {
             let q = query.join(" ");
             let installed = receipts::load_all(&ctx.paths);
             let hits = search::search(&ctx.index, &q, Some(ctx.host.platform.os));
+            if json {
+                let items = hits.iter().map(|h| api::search_result(&ctx.index, h)).collect();
+                return print_json(&api::List::new(&ctx.index, items));
+            }
             if hits.is_empty() {
                 println!("Nothing found for \"{q}\".");
             }
@@ -356,8 +377,11 @@ pub fn run(cmd: Command) -> Result<()> {
                 );
             }
         }
-        Command::Info { app } => {
+        Command::Info { app, json } => {
             let a = ctx.app(&app)?;
+            if json {
+                return print_json(&local_detail(&ctx, a));
+            }
             println!("{} ({})", a.manifest.name, a.manifest.kind.label());
             println!("  {}", a.description());
             if let Some(n) = a.unofficial_note() {
@@ -645,9 +669,12 @@ pub fn run(cmd: Command) -> Result<()> {
                 println!("  {m}");
             }
         }
-        Command::List => {
-            ctx.warn_pulled();
+        Command::List { json } => {
             let installed = receipts::load_all(&ctx.paths);
+            if json {
+                return print_json(&api::List::new(&ctx.index, api::installed(&ctx.index, &installed)));
+            }
+            ctx.warn_pulled();
             if installed.is_empty() {
                 println!("Nothing installed yet. Try `rustyard search grep`.");
             }
@@ -711,6 +738,24 @@ pub fn run(cmd: Command) -> Result<()> {
     Ok(())
 }
 
+fn print_json<T: serde::Serialize>(value: &T) -> Result<()> {
+    println!("{}", serde_json::to_string_pretty(value)?);
+    Ok(())
+}
+
+pub(crate) fn local_detail(ctx: &Ctx, a: &registry::App) -> api::LocalDetail {
+    let installed = receipts::load(&ctx.paths, a.id());
+    let plan = install::plan_for(a, &ctx.host, &ctx.config, installed.as_ref(), &ctx.index.blocked);
+    api::LocalDetail {
+        app: api::detail(&ctx.index, a),
+        this_computer: api::OnThisComputer {
+            installed: installed.map(|r| r.version),
+            unavailable: plan.as_ref().err().map(|e| e.to_string()),
+            plan: plan.ok().map(|p| api::plan(&p)),
+        },
+    }
+}
+
 fn truncate(s: &str, n: usize) -> String {
     if s.chars().count() <= n {
         s.to_string()
@@ -735,7 +780,6 @@ mod tests {
         // `rustyard install rg` installs ripgrep, so `uninstall rg` must find it.
         assert_eq!(id("rg"), "ripgrep");
         assert_eq!(id("ripgrep"), "ripgrep");
-        // Apps that left the registry keep the name as typed.
         assert_eq!(id("gone-from-registry"), "gone-from-registry");
 
         // An installed app called `rg` is not ripgrep.

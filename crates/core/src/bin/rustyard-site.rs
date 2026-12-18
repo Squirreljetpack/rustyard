@@ -6,38 +6,26 @@
 //!
 //!   rustyard-site <index.json> <out-dir>
 
+use rustyard_core::api;
 use rustyard_core::assets::{self, Filter, Resolution};
+use rustyard_core::credits::{self, PEOPLE, Person};
 use rustyard_core::manifest::{Kind, Relation, Source};
 use rustyard_core::platform::{Arch, Os, Platform};
-use rustyard_core::registry::{App, Incumbent, Index, normalize};
+use rustyard_core::registry::{App, FEATURED, Incumbent, Index};
 use rustyard_core::version;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fmt::Write;
-use std::io::Cursor;
 use std::path::Path;
 use std::process::ExitCode;
-use std::sync::LazyLock;
 
 const SITE: &str = "https://rustyard.store";
+/// The Cloudflare Worker with the search API and the remote MCP server (`worker/`).
+const API: &str = "https://api.rustyard.store";
 const REPO: &str = "https://github.com/rustyardorg/rustyard";
 const GET: &str = "<p class=\"hint\">Rustyard installs these apps for you and keeps them up to date. <a href=\"/get/\">Get Rustyard</a>, it’s free.</p>\n";
 const SAFETY: &str = "Rustyard checks where software comes from, not what it does. Being open source or written in Rust does not make software safe.";
-
-const STYLE: &[u8] = include_bytes!("../../../../site/style.css");
-const SCRIPT: &[u8] = include_bytes!("../../../../site/site.js");
-
-/// A short name for some bytes, so a changed file gets a new URL.
-fn short_hash(bytes: &[u8]) -> String {
-    rustyard_core::net::hex(&Sha256::digest(bytes))[..16].to_string()
-}
-
-/// The stylesheet and script URLs carry a hash of their contents. Pages and
-/// these files are cached for different times; without it a visitor could
-/// get new pages with the old stylesheet after a deploy.
-static STYLE_URL: LazyLock<String> = LazyLock::new(|| format!("/style.css?v={}", short_hash(STYLE)));
-static SCRIPT_URL: LazyLock<String> = LazyLock::new(|| format!("/site.js?v={}", short_hash(SCRIPT)));
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -58,9 +46,14 @@ fn main() -> ExitCode {
 }
 
 fn build(index: &Path, out: &Path) -> rustyard_core::Result<usize> {
-    let index = Index::parse(&std::fs::read(index)?)?;
-    let icons = fetch_icons(&index, out);
-    let pages = pages(&index, &icons);
+    let raw = std::fs::read(index)?;
+    let index = Index::parse(&raw)?;
+    for (path, bytes) in api_files(&index, &raw)? {
+        let file = out.join(path);
+        std::fs::create_dir_all(file.parent().expect("API files are in a folder"))?;
+        std::fs::write(file, bytes)?;
+    }
+    let pages = pages(&index);
     for (path, html) in &pages {
         let dir = out.join(path);
         std::fs::create_dir_all(&dir)?;
@@ -75,7 +68,7 @@ fn build(index: &Path, out: &Path) -> rustyard_core::Result<usize> {
     map.push_str("</urlset>\n");
     let summary = llms(&index);
     let not_found = not_found();
-    let files: [(&str, &[u8]); 9] = [
+    let files: [(&str, &[u8]); 10] = [
         ("llms.txt", summary.as_bytes()),
         ("sitemap.xml", map.as_bytes()),
         (
@@ -84,7 +77,8 @@ fn build(index: &Path, out: &Path) -> rustyard_core::Result<usize> {
         ),
         ("404.html", not_found.as_bytes()),
         ("style.css", STYLE),
-        ("site.js", SCRIPT),
+        ("site.js", SITE_JS),
+        ("search.js", SEARCH_JS),
         ("logo.png", include_bytes!("../../../rustyard/assets/logo-256.png")),
         ("favicon.png", include_bytes!("../../../rustyard/assets/logo-64.png")),
         // The "R" of the headline, as the official vector so it stays sharp
@@ -100,94 +94,32 @@ fn build(index: &Path, out: &Path) -> rustyard_core::Result<usize> {
     Ok(pages.len())
 }
 
+const STYLE: &[u8] = include_bytes!("../../../../site/style.css");
+const SITE_JS: &[u8] = include_bytes!("../../../../site/site.js");
+const SEARCH_JS: &[u8] = include_bytes!("../../../../site/search.js");
+
+/// The address of a stylesheet or script, with a version taken from its
+/// contents: `/style.css?v=1a2b3c4d5e`. The host lets browsers keep these
+/// files for hours, so a changed file needs a new address to reach visitors
+/// with the pages that need it.
+fn asset(name: &str) -> String {
+    let bytes = match name {
+        "style.css" => STYLE,
+        "site.js" => SITE_JS,
+        "search.js" => SEARCH_JS,
+        _ => panic!("no asset named {name}"),
+    };
+    let hash = Sha256::digest(bytes);
+    let version: String = hash[..5].iter().map(|b| format!("{b:02x}")).collect();
+    format!("/{name}?v={version}")
+}
+
 fn not_found() -> String {
     format!(
         "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Not found · Rustyard</title>\
 <link rel=\"stylesheet\" href=\"{}\"><main><h1>Nothing here.</h1><p><a href=\"/\">Search all applications</a></p></main></html>\n",
-        *STYLE_URL
+        asset("style.css")
     )
-}
-
-/// Logos as served here: the registry's logo URL and the path of our copy.
-type Icons = BTreeMap<String, String>;
-
-/// Logos are shown at 44 CSS pixels; twice that stays sharp on high-density
-/// screens.
-const ICON_SIZE: u32 = 88;
-/// Logos are other people's files, so their size is capped before and while
-/// decoding them.
-const ICON_MAX_DOWNLOAD: u64 = 4 * 1024 * 1024;
-const ICON_MAX_SIDE: u32 = 4096;
-
-/// Shrink a downloaded logo to at most `ICON_SIZE` square (the page shows it
-/// whole, `object-fit: contain`) and encode it as a PNG.
-fn shrink_icon(bytes: &[u8]) -> Option<Vec<u8>> {
-    use image::{ImageReader, Limits, codecs::png, imageops::FilterType};
-    let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(ICON_MAX_SIDE);
-    limits.max_image_height = Some(ICON_MAX_SIDE);
-    limits.max_alloc = Some(128 * 1024 * 1024);
-    reader.limits(limits);
-    let mut img = reader.decode().ok()?;
-    if img.width() > ICON_SIZE || img.height() > ICON_SIZE {
-        img = img.resize(ICON_SIZE, ICON_SIZE, FilterType::Lanczos3);
-    }
-    // Most logos are opaque, often with an alpha channel all the same:
-    // dropping it saves a quarter of the pixels.
-    let rgba = img.to_rgba8();
-    let img = if rgba.pixels().any(|p| p[3] < 255) {
-        image::DynamicImage::ImageRgba8(rgba)
-    } else {
-        image::DynamicImage::ImageRgb8(img.to_rgb8())
-    };
-    let mut out = Vec::new();
-    let encoder = png::PngEncoder::new_with_quality(&mut out, png::CompressionType::Best, png::FilterType::Adaptive);
-    img.write_with_encoder(encoder).ok()?;
-    Some(out)
-}
-
-/// Fetch every logo once, shrink it and write it under `out/icons/` with a
-/// name from its contents, so it can be cached for good. A logo that cannot
-/// be fetched or read is left out, and its tile shows a letter instead.
-fn fetch_icons(index: &Index, out: &Path) -> Icons {
-    let urls: BTreeSet<&str> = index
-        .apps
-        .iter()
-        .filter_map(|a| a.meta.icon.as_deref())
-        .filter(|u| u.starts_with("https://"))
-        .collect();
-    let urls: Vec<&str> = urls.into_iter().collect();
-    let dir = out.join("icons");
-    let mut icons = Icons::new();
-    if urls.is_empty() || std::fs::create_dir_all(&dir).is_err() {
-        return icons;
-    }
-    for chunk in urls.chunks(8) {
-        std::thread::scope(|s| {
-            let jobs: Vec<_> = chunk
-                .iter()
-                .map(|url| {
-                    let dir = &dir;
-                    s.spawn(move || {
-                        let bytes = rustyard_core::net::get_bytes(url, ICON_MAX_DOWNLOAD)
-                            .map_err(|e| eprintln!("icon {url}: {e}"))
-                            .ok()?;
-                        let Some(png) = shrink_icon(&bytes) else {
-                            eprintln!("icon {url}: not a PNG or JPEG image this can read");
-                            return None;
-                        };
-                        let name = format!("{}.png", short_hash(&png));
-                        std::fs::write(dir.join(&name), &png).ok()?;
-                        Some((url.to_string(), format!("/icons/{name}")))
-                    })
-                })
-                .collect();
-            icons.extend(jobs.into_iter().filter_map(|j| j.join().ok().flatten()));
-        });
-    }
-    println!("fetched {} of {} logos", icons.len(), urls.len());
-    icons
 }
 
 /// Text for HTML, including attribute values. Descriptions come from other
@@ -209,7 +141,7 @@ fn esc(s: &str) -> String {
 
 fn stars(n: u64) -> String {
     if n >= 1000 {
-        format!("{:.1}k", n as f64 / 1000.0)
+        format!("{:.1}k", n as f64 / 1000.0).replace(".0k", "k")
     } else {
         n.to_string()
     }
@@ -389,8 +321,9 @@ fn questions(index: &Index, app: &App) -> Vec<(String, String)> {
 /// A short list of everything here, for tools that read text instead of pages.
 fn llms(index: &Index) -> String {
     let mut out = format!(
-        "# Rustyard\n\n> A free, open source app store for programs written in Rust. It lists {} of them, says which well-known programs each can replace, and installs and updates them on Windows, Mac and Linux. {SAFETY}\n\n## Applications\n\n",
-        index.apps.len()
+        "# Rustyard\n\n> A free, open source app store for programs written in Rust. It lists {} of them, says which well-known programs each can replace, and installs and updates them on Windows, Mac and Linux. {SAFETY}\n\n## Who makes it\n\n{people} About: {SITE}/about/\n\n## For agents\n\n- [Agents guide]({SITE}/agents/): MCP servers, search API and data files\n- Search: `GET {API}/v1/search?q=<program or app>` (JSON; searching for a program finds what replaces it)\n- Remote MCP (read-only): `{API}/mcp` (streamable HTTP)\n- Local MCP (search and install): `rustyard mcp` (stdio)\n- [All applications as JSON]({SITE}/api/v1/apps.json), [OpenAPI]({SITE}/api/v1/openapi.json)\n\n## Applications\n\n",
+        index.apps.len(),
+        people = credits::summary()
     );
     for app in &index.apps {
         let old: Vec<String> = app
@@ -427,6 +360,191 @@ fn llms(index: &Index) -> String {
     out
 }
 
+/// The public data under /api/v1/, for agents and other programs. The
+/// records are `rustyard_core::api`'s; `index.json` is the registry index
+/// byte for byte, so `gh attestation verify` still works on it.
+fn api_files(index: &Index, raw: &[u8]) -> rustyard_core::Result<Vec<(String, Vec<u8>)>> {
+    let mut out = vec![
+        ("api/v1/index.json".to_string(), raw.to_vec()),
+        (
+            "api/v1/apps.json".into(),
+            json(&api::List::new(
+                index,
+                index.apps.iter().map(|a| api::record(index, a)).collect(),
+            ))?,
+        ),
+        (
+            "api/v1/incumbents.json".into(),
+            json(&api::List::new(
+                index,
+                index.incumbents.iter().map(|i| api::incumbent(index, i)).collect(),
+            ))?,
+        ),
+        (
+            "api/v1/categories.json".into(),
+            json(&api::List::new(index, api::categories(index)))?,
+        ),
+        (
+            "api/v1/openapi.json".into(),
+            include_bytes!("../../../../site/openapi.json").to_vec(),
+        ),
+    ];
+    for app in &index.apps {
+        out.push((
+            format!("api/v1/apps/{}.json", app.id()),
+            json(&api::detail(index, app))?,
+        ));
+    }
+    Ok(out)
+}
+
+fn json<T: serde::Serialize>(value: &T) -> rustyard_core::Result<Vec<u8>> {
+    let mut v = serde_json::to_vec(value)?;
+    v.push(b'\n');
+    Ok(v)
+}
+
+fn agents_page(index: &Index) -> String {
+    let body = format!(
+        r#"<h1>Use Rustyard from AI agents</h1>
+<p>Claude, Codex, Cursor and other agents can search the {n} applications here, find what replaces a program, and install apps on your computer through Rustyard.</p>
+<h2>On your computer: <code>rustyard mcp</code></h2>
+<p>An MCP server that comes with Rustyard. Agents can search, read details, list what Rustyard installed, scan for programs with a Rust alternative, and install, update or uninstall apps. Each change needs your approval. It refuses downloads it cannot verify, installers that need administrator rights and package managers other than Homebrew, and tells you the command to run yourself instead.</p>
+<pre><code>claude mcp add rustyard -- rustyard mcp</code></pre>
+<p>Codex, in <code>~/.codex/config.toml</code>:</p>
+<pre><code>[mcp_servers.rustyard]
+command = "rustyard"
+args = ["mcp"]</code></pre>
+<p>Other agents: run the command <code>rustyard mcp</code> as a stdio MCP server. <a href="/get/">Get Rustyard</a> first.</p>
+<h2>On the web: {api}/mcp</h2>
+<p>A read-only MCP server for agents that cannot run programs, such as claude.ai and ChatGPT. It searches the registry and returns details and alternatives. It installs nothing.</p>
+<pre><code>claude mcp add --transport http rustyard-web {api}/mcp</code></pre>
+<h2>Search API</h2>
+<pre><code>GET {api}/v1/search?q=postman
+GET {api}/v1/alternatives/vscode
+GET {api}/v1/apps/ripgrep</code></pre>
+<p>Search ranks results the way Rustyard does: searching for a program you use finds what replaces it. <code>os</code> (<code>windows</code>, <code>macos</code>, <code>linux</code>), <code>category</code> and <code>limit</code> narrow the results. Queries are not logged.</p>
+<h2>Data files</h2>
+<p>The whole registry as JSON, rebuilt after every change. No key, no limit, any origin.</p>
+<ul>
+<li><a href="{SITE}/api/v1/apps.json">/api/v1/apps.json</a>: every application</li>
+<li><code>/api/v1/apps/&lt;id&gt;.json</code>: one application with its release files and SHA-256 digests</li>
+<li><a href="{SITE}/api/v1/incumbents.json">/api/v1/incumbents.json</a>: programs Rustyard knows a replacement for</li>
+<li><a href="{SITE}/api/v1/categories.json">/api/v1/categories.json</a></li>
+<li><a href="{SITE}/api/v1/index.json">/api/v1/index.json</a>: the registry index Rustyard itself reads</li>
+<li><a href="{SITE}/api/v1/openapi.json">/api/v1/openapi.json</a>: OpenAPI description of all of the above</li>
+</ul>
+<p>Records carry <code>"schema": 1</code>. Within a schema version fields are only added, never renamed or removed. In a terminal, <code>rustyard search</code>, <code>info</code> and <code>list</code> print the same records with <code>--json</code>.</p>
+"#,
+        n = index.apps.len(),
+        api = API,
+    );
+    layout(
+        "Use Rustyard from AI agents: MCP server and API",
+        "Let Claude, Codex and other AI agents search Rust applications and install them through Rustyard, with an MCP server and a public JSON API.",
+        "agents/",
+        &body,
+    )
+}
+
+/// A person as schema.org sees them, with an id the other pages point to.
+fn person_ld(p: &Person) -> Value {
+    let mut same: Vec<&str> = p.linkedin.into_iter().collect();
+    same.push(p.github);
+    json!({
+        "@type": "Person",
+        "@id": person_id(p),
+        "name": p.name,
+        "url": p.linkedin.unwrap_or(p.github),
+        "sameAs": same,
+        "jobTitle": credits::ROLE,
+        "worksFor": { "@type": "Organization", "name": credits::EMPLOYER.0, "url": credits::EMPLOYER.1 },
+        "memberOf": { "@id": format!("{SITE}/#organization") },
+    })
+}
+
+fn person_id(p: &Person) -> String {
+    format!("{SITE}/about/#{}", p.login.to_lowercase())
+}
+
+fn rustyard_ld() -> Vec<Value> {
+    let people: Vec<Value> = PEOPLE.iter().map(|p| json!({ "@id": person_id(p) })).collect();
+    vec![
+        json!({
+            "@type": "Organization",
+            "@id": format!("{SITE}/#organization"),
+            "name": "Rustyard",
+            "url": format!("{SITE}/"),
+            "logo": format!("{SITE}/logo.png"),
+            "sameAs": [REPO],
+            "member": people,
+        }),
+        json!({
+            "@type": "SoftwareApplication",
+            "@id": format!("{SITE}/#app"),
+            "name": "Rustyard",
+            "description": "A free, open source app store for programs written in Rust.",
+            "url": format!("{SITE}/"),
+            "applicationCategory": "UtilitiesApplication",
+            "operatingSystem": "Windows, macOS, Linux",
+            "license": "https://opensource.org/licenses/MIT",
+            "codeRepository": REPO,
+            "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+            "author": people,
+            "publisher": { "@id": format!("{SITE}/#organization") },
+        }),
+    ]
+}
+
+fn about_page() -> String {
+    let summary = esc(&credits::summary()).replace(
+        credits::EMPLOYER.0,
+        &format!(r#"<a href="{}">{}</a>"#, credits::EMPLOYER.1, credits::EMPLOYER.0),
+    );
+    let mut body = format!(
+        r#"<h1>Who makes Rustyard</h1>
+<p class="intro">{summary} It is free and open source under the MIT license, and <a href="{REPO}/graphs/contributors">people outside the team</a> add apps and fixes too.</p>
+<ul class="people">
+"#
+    );
+    for p in &PEOPLE {
+        let mut links = Vec::new();
+        if let Some(l) = p.linkedin {
+            links.push(format!(r#"<a href="{}">LinkedIn</a>"#, esc(l)));
+        }
+        links.push(format!(r#"<a href="{}">GitHub ({})</a>"#, esc(p.github), esc(p.login)));
+        let _ = writeln!(
+            body,
+            r#"<li id="{}"><h2>{}</h2><p>{}</p></li>"#,
+            esc(&p.login.to_lowercase()),
+            esc(p.name),
+            links.join(" · ")
+        );
+    }
+    body.push_str("</ul>\n");
+    let mut graph = vec![json!({
+        "@type": "AboutPage",
+        "url": format!("{SITE}/about/"),
+        "name": format!("Who makes Rustyard: {}", credits::names()),
+        "about": { "@id": format!("{SITE}/#app") },
+        "mainEntity": PEOPLE.iter().map(|p| json!({ "@id": person_id(p) })).collect::<Vec<_>>(),
+    })];
+    graph.extend(PEOPLE.iter().map(person_ld));
+    graph.extend(rustyard_ld());
+    graph.push(breadcrumbs(&[("Rustyard", ""), ("About", "about/")]));
+    body.push_str(&json_ld(graph));
+    layout(
+        &format!("About Rustyard: made by {}", credits::names()),
+        &format!(
+            "Rustyard, the free app store for apps written in Rust, is a team effort by {}, AI engineers at {}. Einar Holt started the project.",
+            credits::names(),
+            credits::EMPLOYER.0
+        ),
+        "about/",
+        &body,
+    )
+}
+
 /// Rustyard's own stars, counted by the Site workflow when it builds the pages.
 /// The visitor's browser never asks GitHub.
 fn own_stars() -> Option<u64> {
@@ -436,16 +554,26 @@ fn own_stars() -> Option<u64> {
 fn layout(title: &str, description: &str, path: &str, body: &str) -> String {
     let (title, description) = (esc(title), esc(description));
     let count = own_stars().map(|n| format!(" ({})", stars(n))).unwrap_or_default();
+    let nav_count = own_stars().map(|n| format!(" {}", stars(n))).unwrap_or_default();
+    let authors = credits::names();
+    // Only the front page searches.
+    let search = if path.is_empty() {
+        format!("<script src=\"{}\" defer></script>\n", asset("search.js"))
+    } else {
+        String::new()
+    };
+    let (style, script) = (asset("style.css"), asset("site.js"));
     format!(
         r##"<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; base-uri 'none'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' https:; base-uri 'none'; form-action 'self'">
 <meta name="referrer" content="no-referrer">
 <title>{title}</title>
 <meta name="description" content="{description}">
+<meta name="author" content="{authors}">
 <link rel="canonical" href="{SITE}/{path}">
 <meta property="og:title" content="{title}">
 <meta property="og:description" content="{description}">
@@ -454,35 +582,32 @@ fn layout(title: &str, description: &str, path: &str, body: &str) -> String {
 <meta property="og:image" content="{SITE}/logo.png">
 <link rel="icon" href="/favicon.png">
 <link rel="stylesheet" href="{style}">
-<script src="{script}" defer></script>
+{search}<script src="{script}" defer></script>
 </head>
 <body>
 <header>
 <a class="brand" href="/"><img src="/favicon.png" width="34" height="34" alt=""><span>rustyard</span></a>
-<nav><a href="/#apps">Apps</a><a href="/alternatives/">Replace</a><a href="{REPO}">GitHub</a><a class="button" href="/get/">Get Rustyard</a></nav>
+<nav><a href="/#apps">Apps</a><a href="/alternatives/">Replace</a><a href="/about/">About</a><a href="{REPO}" aria-label="Star Rustyard on GitHub">★ Star{nav_count}</a><a class="button" href="/get/">Get Rustyard</a></nav>
 </header>
 <main>
 {body}</main>
 <footer>
 <p>{SAFETY}</p>
-<p>Rustyard is free and open source. <a href="{REPO}">★ Star it on GitHub{count}</a></p>
-<p>No accounts, cookies or tracking. <a href="{REPO}/blob/main/CONTRIBUTING.md">Add an application</a></p>
+<p>Rustyard is free and open source, made by <a href="/about/">{authors}</a>. <a href="{REPO}">★ Star it on GitHub{count}</a></p>
+<p>No accounts, cookies or tracking. <a href="{REPO}/blob/main/CONTRIBUTING.md">Add an application</a> · <a href="/agents/">For AI agents</a></p>
 <p class="credit">Rust logo © Rust Foundation, <a href="https://creativecommons.org/licenses/by/4.0/">CC-BY 4.0</a>, from <a href="https://github.com/rust-lang/rust-artwork">rust-lang/rust-artwork</a>, recoloured. Rustyard is not affiliated with or endorsed by the Rust Foundation.</p>
 </footer>
 </body>
 </html>
-"##,
-        style = *STYLE_URL,
-        script = *SCRIPT_URL,
+"##
     )
 }
 
-/// The app's logo, from our own copy, or its first letter.
-fn tile(icons: &Icons, app: &App) -> String {
-    match app.meta.icon.as_deref().and_then(|u| icons.get(u)) {
-        Some(path) => format!(
+fn tile(app: &App) -> String {
+    match app.meta.icon.as_deref().filter(|u| u.starts_with("https://")) {
+        Some(url) => format!(
             r#"<img class="tile" src="{}" width="44" height="44" alt="" loading="lazy">"#,
-            esc(path)
+            esc(url)
         ),
         None => {
             let letter: String = app
@@ -506,55 +631,114 @@ fn replaces(index: &Index, app: &App) -> Vec<String> {
         .collect()
 }
 
-fn card(index: &Index, icons: &Icons, app: &App) -> String {
-    let old = replaces(index, app);
-    // Everything someone might type: the name, and what it replaces.
-    let mut words: BTreeSet<String> = BTreeSet::from([normalize(&app.manifest.name), normalize(app.id())]);
-    let mut olds: BTreeSet<String> = BTreeSet::new();
-    for alt in &app.manifest.alternatives_to {
-        olds.insert(normalize(alt.name()));
-        if let Some(i) = index.incumbent(alt.name()) {
-            olds.insert(normalize(&i.name));
-            olds.extend(i.aliases.iter().map(|a| normalize(a)));
-        }
-    }
-    words.extend(app.manifest.binaries.iter().map(|b| normalize(b)));
-    if app.unofficial().is_some() {
-        words.insert("unofficial".into());
-    }
-    if app.partial_rust() {
-        words.extend(["partial".into(), "partly".into()]);
-    }
+fn flags(app: &App) -> String {
     let mut flag = String::new();
     if app.unofficial().is_some() {
         flag.push_str(r#" <span class="flag">Unofficial</span>"#);
     }
-    if app.partial_rust() {
-        flag.push_str(r#" <span class="flag part">Partly Rust</span>"#);
+    if let Some(note) = app.partial_rust_note() {
+        let _ = write!(
+            flag,
+            r#" <span class="flag part" title="{}">Partly Rust · {}%</span>"#,
+            esc(&note),
+            app.meta.rust_percent
+        );
     }
-    let join = |s: BTreeSet<String>| s.into_iter().collect::<Vec<_>>().join(" ");
+    flag
+}
+
+fn card(index: &Index, app: &App) -> String {
+    let old = replaces(index, app);
+    let flag = flags(app);
+    // site.js swaps the struck names for the one a search matched.
     format!(
-        r#"<a class="card" href="/apps/{id}/" data-names="{names}" data-old="{olds}" data-category="{category}">{tile}<span class="what">{old}<strong>{name}{flag}</strong><span class="about">{about}</span></span><span class="stars" title="GitHub stars"><span aria-hidden="true">★</span> {stars}<span class="sr"> GitHub stars</span></span></a>
+        r#"<a class="card" href="/apps/{id}/" data-id="{id}">{tile}<span class="what"><s>{old}</s><strong>{name}{flag}</strong><span class="about">{about}</span></span><span class="stars" title="GitHub stars"><span aria-hidden="true">★</span> {stars}<span class="sr"> GitHub stars</span></span></a>
 "#,
         id = esc(app.id()),
-        names = esc(&join(words)),
-        olds = esc(&join(olds)),
-        category = esc(app.manifest.category.as_deref().unwrap_or("")),
-        tile = tile(icons, app),
-        old = if old.is_empty() {
-            String::new()
-        } else {
-            format!("<s>{}</s>", esc(&old.join(", ")))
-        },
+        tile = tile(app),
+        old = esc(&old.join(", ")),
         name = esc(&app.manifest.name),
         about = esc(app.description()),
         stars = stars(app.meta.stars),
     )
 }
 
-fn home(index: &Index, icons: &Icons) -> String {
+/// What the front page's search reads (site/search.js): registry/index.json
+/// cut down to the fields `search::search` uses, in the index's order. `<` is
+/// escaped so that no text can end the script element.
+fn search_data(index: &Index) -> String {
+    let apps: Vec<Value> = index
+        .apps
+        .iter()
+        .map(|a| {
+            let m = &a.manifest;
+            json!({
+                "manifest": {
+                    "id": m.id,
+                    "name": m.name,
+                    "binaries": m.binaries,
+                    "alternatives_to": m.alternatives_to,
+                    "category": m.category,
+                    "description": m.description,
+                    "unofficial": m.unofficial,
+                },
+                "meta": {
+                    "description": a.meta.description,
+                    "stars": a.meta.stars,
+                    "platforms": a.meta.platforms,
+                    "unofficial": a.meta.unofficial,
+                    "partial_rust": a.meta.partial_rust,
+                },
+            })
+        })
+        .collect();
+    let incumbents: Vec<Value> = index
+        .incumbents
+        .iter()
+        .map(|i| json!({ "id": i.id, "name": i.name, "aliases": i.aliases }))
+        .collect();
+    json!({ "apps": apps, "incumbents": incumbents })
+        .to_string()
+        .replace('<', "\\u003c")
+}
+
+/// Popular swaps, as on the app's Discover page: the first alternative that
+/// is all Rust for each of [`FEATURED`].
+fn swaps(index: &Index) -> String {
+    let mut out = String::new();
+    for id in FEATURED {
+        let Some(inc) = index.incumbent(id) else { continue };
+        let Some((app, rel, _)) = index
+            .alternatives_for(inc)
+            .into_iter()
+            .find(|(a, ..)| !a.partial_rust())
+        else {
+            continue;
+        };
+        let _ = writeln!(
+            out,
+            r#"<a class="swap" href="/apps/{}/"><s>{}</s><strong>{}</strong>{}</a>"#,
+            esc(app.id()),
+            esc(&inc.name),
+            esc(&app.manifest.name),
+            relation_tag(rel)
+        );
+    }
+    if out.is_empty() {
+        return out;
+    }
+    format!("<section id=\"swaps\">\n<h2>Popular swaps</h2>\n<div class=\"swaps\">\n{out}</div>\n</section>\n")
+}
+
+fn home(index: &Index) -> String {
+    // The app's order with nothing typed: all-Rust apps first, then by stars.
     let mut apps: Vec<&App> = index.apps.iter().collect();
-    apps.sort_by_key(|a| std::cmp::Reverse(a.meta.stars));
+    apps.sort_by(|a, b| {
+        a.partial_rust()
+            .cmp(&b.partial_rust())
+            .then(b.meta.stars.cmp(&a.meta.stars))
+            .then(a.manifest.name.cmp(&b.manifest.name))
+    });
     let categories: BTreeSet<&str> = apps.iter().filter_map(|a| a.manifest.category.as_deref()).collect();
     let mut body = format!(
         r#"<section class="hero">
@@ -564,8 +748,9 @@ fn home(index: &Index, icons: &Icons) -> String {
 <input id="q" name="q" type="search" placeholder="VS Code, grep, tmux, Elasticsearch…" autocomplete="off" autofocus>
 </form>
 </section>
-<section id="apps">
+{swaps}<section id="apps">
 <div class="bar"><h2 id="count" aria-live="polite">{n} applications</h2><div class="chips"><button type="button" data-category="" aria-pressed="true">All</button>"#,
+        swaps = swaps(index),
         n = apps.len()
     );
     for c in categories {
@@ -577,20 +762,46 @@ fn home(index: &Index, icons: &Icons) -> String {
     }
     body.push_str("</div></div>\n<div class=\"grid\" id=\"grid\">\n");
     for a in apps {
-        body.push_str(&card(index, icons, a));
+        body.push_str(&card(index, a));
     }
     let _ = write!(
         body,
         r#"</div>
-<p id="none" hidden>Nothing found. Try what the software does or <a href="{REPO}/issues/new">suggest an application</a>.</p>
+<p id="none" hidden>Nothing found. Try what the software does, like “search” or “terminal”, or <a href="{REPO}/issues/new">suggest an application</a>.</p>
 </section>
-"#
+<script type="application/json" id="search-data">{}</script>
+"#,
+        search_data(index)
     );
+    // Who makes Rustyard, so search engines connect the names to it.
+    let mut graph = vec![json!({
+        "@type": "WebSite",
+        "@id": format!("{SITE}/#website"),
+        "name": "Rustyard",
+        "url": format!("{SITE}/"),
+        "publisher": { "@id": format!("{SITE}/#organization") },
+    })];
+    graph.extend(rustyard_ld());
+    graph.extend(PEOPLE.iter().map(person_ld));
+    body.push_str(&json_ld(graph));
     layout(
         "Rustyard: there’s a Rust alternative for that",
         "Search for a program you use and find the alternative written in Rust. Free, open source, no accounts.",
         "",
         &body,
+    )
+}
+
+/// The relation as a short tag: the dot or ring and its name, with what it
+/// means on hover, like the app's tag.
+fn relation_tag(r: Relation) -> String {
+    let (class, meaning) = match r {
+        Relation::Direct => ("direct", "Same job, same way of working."),
+        Relation::Partial => ("partial", "Overlaps, but works differently."),
+    };
+    format!(
+        r#"<span class="rel {class}" title="{meaning}"><span class="mark" aria-hidden="true"></span><strong>{}</strong></span>"#,
+        esc(r.label())
     )
 }
 
@@ -702,17 +913,36 @@ fn buttons(app: &App) -> String {
     out
 }
 
-fn app_page(index: &Index, icons: &Icons, app: &App) -> String {
+/// A link to the repository, where the visitor stars it. Outside
+/// `.downloads`, which site.js empties down to one button.
+fn star(app: &App) -> String {
+    let count = match app.meta.stars {
+        0 => String::new(),
+        n => format!(" · {}", stars(n)),
+    };
+    format!(
+        "<p class=\"star\"><a class=\"button quiet\" href=\"{}\" rel=\"noopener\">★ Star on GitHub{count}</a> <span>Like it? A star tells its developers it helped.</span></p>\n",
+        esc(&app.manifest.repository)
+    )
+}
+
+fn app_page(index: &Index, app: &App) -> String {
     let m = &app.manifest;
     let name = esc(&m.name);
     let mut body = format!(
         r#"<p class="back"><a href="/">All applications</a></p>
-<div class="title">{}<div><h1>{name}</h1><p>{}</p></div></div>
+<div class="title">{}<div><h1>{name}{}</h1><p>{}</p></div></div>
 "#,
-        tile(icons, app),
+        tile(app),
+        flags(app),
         esc(app.description())
     );
+    // Said before the download buttons, so it is read before installing.
+    if let Some(note) = app.partial_rust_note() {
+        let _ = writeln!(body, "<p class=\"callout part\">{}</p>", esc(&note));
+    }
     body.push_str(&buttons(app));
+    body.push_str(&star(app));
     body.push_str("<dl>");
     let mut fact = |k: &str, v: String| {
         let _ = write!(body, "<div><dt>{k}</dt><dd>{v}</dd></div>");
@@ -736,6 +966,9 @@ fn app_page(index: &Index, icons: &Icons, app: &App) -> String {
     }
     fact("GitHub stars", stars(app.meta.stars));
     fact("Rust", format!("{}% of the code", app.meta.rust_percent));
+    if let Some(d) = app.meta.pushed_at.as_deref() {
+        fact("Last activity", esc(d.get(..10).unwrap_or(d)));
+    }
     if m.kind == Kind::Application {
         let systems: Vec<&str> = Os::ALL
             .iter()
@@ -751,9 +984,6 @@ fn app_page(index: &Index, icons: &Icons, app: &App) -> String {
     body.push_str("</dl>\n");
     if let Some(note) = app.unofficial_note() {
         let _ = writeln!(body, "<p class=\"warn\">{}</p>", esc(&note));
-    }
-    if let Some(note) = app.partial_rust_note() {
-        let _ = writeln!(body, "<p class=\"hint\">{}</p>", esc(&note));
     }
     if app.meta.archived {
         body.push_str("<p class=\"warn\">This project is archived: its makers no longer work on it.</p>\n");
@@ -791,7 +1021,7 @@ fn app_page(index: &Index, icons: &Icons, app: &App) -> String {
         };
         for (other, ..) in index.alternatives_for(inc) {
             if seen.insert(other.id()) {
-                similar.push_str(&card(index, icons, other));
+                similar.push_str(&card(index, other));
             }
         }
     }
@@ -861,7 +1091,6 @@ fn app_page(index: &Index, icons: &Icons, app: &App) -> String {
 /// listed apart, after them.
 fn alternatives_page(
     index: &Index,
-    icons: &Icons,
     inc: &Incumbent,
     found: &[(&App, Relation, Option<&str>)],
     partial: &[(&App, Relation, Option<&str>)],
@@ -930,7 +1159,7 @@ fn alternatives_page(
     let list = |body: &mut String, apps: &[(&App, Relation, Option<&str>)]| {
         body.push_str("<div class=\"list\">\n");
         for (app, relation, note) in apps {
-            body.push_str(&card(index, icons, app));
+            body.push_str(&card(index, app));
             let on = systems(app);
             let mut line = note.map(|n| format!(" {}", plain(n))).unwrap_or_default();
             if app.manifest.kind == Kind::Application && !on.is_empty() {
@@ -1084,14 +1313,16 @@ fn get_page(index: &Index) -> String {
 }
 
 /// Every page as (path, HTML). Paths end in `/` and are empty for the front page.
-fn pages(index: &Index, icons: &Icons) -> Vec<(String, String)> {
+fn pages(index: &Index) -> Vec<(String, String)> {
     let mut out = vec![
-        (String::new(), home(index, icons)),
+        (String::new(), home(index)),
         ("get/".into(), get_page(index)),
         ("alternatives/".into(), alternatives_index(index)),
+        ("agents/".into(), agents_page(index)),
+        ("about/".into(), about_page()),
     ];
     for app in &index.apps {
-        out.push((format!("apps/{}/", app.id()), app_page(index, icons, app)));
+        out.push((format!("apps/{}/", app.id()), app_page(index, app)));
     }
     for inc in &index.incumbents {
         let (partial, found): (Vec<_>, Vec<_>) = index
@@ -1101,7 +1332,7 @@ fn pages(index: &Index, icons: &Icons) -> Vec<(String, String)> {
         if !found.is_empty() || !partial.is_empty() {
             out.push((
                 format!("alternatives/{}/", inc.id),
-                alternatives_page(index, icons, inc, &found, &partial),
+                alternatives_page(index, inc, &found, &partial),
             ));
         }
     }
@@ -1114,62 +1345,51 @@ mod tests {
     use rustyard_core::registry::bundled;
 
     #[test]
+    fn api_files_cover_every_app_and_keep_the_index_intact() {
+        let index = Index::parse(bundled().as_bytes()).unwrap();
+        let files: std::collections::BTreeMap<String, Vec<u8>> =
+            api_files(&index, bundled().as_bytes()).unwrap().into_iter().collect();
+        assert_eq!(files["api/v1/index.json"], bundled().as_bytes());
+        for app in &index.apps {
+            let id = app.id();
+            assert!(id.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) && !id.starts_with('.'));
+            let v: Value = serde_json::from_slice(&files[&format!("api/v1/apps/{id}.json")]).unwrap();
+            assert_eq!(v["id"], id);
+        }
+        let apps: Value = serde_json::from_slice(&files["api/v1/apps.json"]).unwrap();
+        assert_eq!(apps["schema"], 1);
+        assert_eq!(apps["items"].as_array().unwrap().len(), index.apps.len());
+        let spec: Value = serde_json::from_slice(&files["api/v1/openapi.json"]).unwrap();
+        assert_eq!(spec["openapi"], "3.1.0");
+    }
+
+    #[test]
+    fn stylesheets_and_scripts_are_addressed_by_their_contents() {
+        let index = Index::parse(bundled().as_bytes()).unwrap();
+        let style = asset("style.css");
+        assert!(style.starts_with("/style.css?v=") && style.len() == "/style.css?v=".len() + 10);
+        assert_ne!(asset("site.js"), asset("search.js"));
+        let home = home(&index);
+        for a in ["style.css", "site.js", "search.js"] {
+            assert!(home.contains(&format!("\"{}\"", asset(a))), "{a}");
+            assert!(!home.contains(&format!("\"/{a}\"")), "{a} without a version");
+        }
+        assert!(not_found().contains(&style));
+    }
+
+    #[test]
     fn every_internal_link_has_a_page() {
         let index = Index::parse(bundled().as_bytes()).unwrap();
-        let pages = pages(&index, &Icons::new());
+        let pages = pages(&index);
         let paths: BTreeSet<&str> = pages.iter().map(|(p, _)| p.as_str()).collect();
         assert_eq!(paths.len(), pages.len(), "two pages share a path");
-        let not_found = ("404.html".to_string(), not_found());
-        for (path, html) in pages.iter().chain([&not_found]) {
-            let links = html.split("href=\"/").skip(1).chain(html.split("src=\"/").skip(1));
-            for link in links {
-                let link = link.split('"').next().unwrap().split('#').next().unwrap();
-                let known = paths.contains(link)
-                    || link == "favicon.png"
-                    || [&*STYLE_URL, &*SCRIPT_URL].contains(&&format!("/{link}"));
+        for (path, html) in &pages {
+            for link in html.split("href=\"/").skip(1) {
+                let link = link.split('"').next().unwrap().split(['#', '?']).next().unwrap();
+                let known = paths.contains(link) || ["style.css", "favicon.png"].contains(&link);
                 assert!(known, "{path} links to /{link}");
             }
-            assert!(html.contains(&format!("href=\"{}\"", *STYLE_URL)), "{path}");
         }
-        assert_eq!(*STYLE_URL, format!("/style.css?v={}", short_hash(STYLE)));
-        assert_ne!(short_hash(STYLE), short_hash(SCRIPT));
-    }
-
-    #[test]
-    fn logos_are_served_from_the_site() {
-        let index = Index::parse(bundled().as_bytes()).unwrap();
-        let app = index.apps.iter().find(|a| a.meta.icon.is_some()).unwrap();
-        let url = app.meta.icon.clone().unwrap();
-        let icons = Icons::from([(url.clone(), "/icons/abc.png".to_string())]);
-        assert!(tile(&icons, app).contains(r#"src="/icons/abc.png""#));
-        // Not fetched: the letter, never the remote file.
-        assert!(tile(&Icons::new(), app).starts_with("<span class=\"tile\""));
-        for (path, html) in pages(&index, &icons) {
-            assert!(
-                !html.contains(&url) && !html.contains("<img class=\"tile\" src=\"https:"),
-                "{path}"
-            );
-            assert!(html.contains("img-src 'self';"), "{path}");
-        }
-    }
-
-    fn png(w: u32, h: u32) -> Vec<u8> {
-        let mut out = Vec::new();
-        image::DynamicImage::new_rgba8(w, h)
-            .write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
-            .unwrap();
-        out
-    }
-
-    #[test]
-    fn logos_are_shrunk_and_capped() {
-        let small = |bytes: &[u8]| image::load_from_memory(&shrink_icon(bytes).unwrap()).unwrap();
-        let big = small(&png(1254, 627));
-        assert_eq!((big.width(), big.height()), (88, 44));
-        let tiny = small(&png(32, 32));
-        assert_eq!((tiny.width(), tiny.height()), (32, 32));
-        assert!(shrink_icon(&png(ICON_MAX_SIDE + 1, 1)).is_none());
-        assert!(shrink_icon(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>").is_none());
     }
 
     #[test]
@@ -1179,7 +1399,7 @@ mod tests {
         for p in Platform::TARGETS {
             assert!(download(app, p).is_some(), "RustDesk for {p}");
         }
-        for (path, html) in pages(&index, &Icons::new()) {
+        for (path, html) in pages(&index) {
             assert!(
                 !html.contains("rustyard install") && !html.contains("brew install"),
                 "{path}"
@@ -1189,6 +1409,94 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    #[test]
+    fn front_page_carries_the_search_data_and_the_popular_swaps() {
+        let index = Index::parse(bundled().as_bytes()).unwrap();
+        let html = home(&index);
+        let start = html
+            .find(r#"<script type="application/json" id="search-data">"#)
+            .unwrap();
+        let json = &html[start..];
+        let json = &json[json.find('>').unwrap() + 1..json.find("</script>").unwrap()];
+        let data: Value = serde_json::from_str(json).unwrap();
+        let ids: Vec<&str> = data["apps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["manifest"]["id"].as_str().unwrap())
+            .collect();
+        let want: Vec<&str> = index.apps.iter().map(|a| a.id()).collect();
+        assert_eq!(ids, want, "the index's order, which search breaks ties with");
+        assert_eq!(data["incumbents"].as_array().unwrap().len(), index.incumbents.len());
+        for app in &index.apps {
+            assert!(
+                html.contains(&format!(r#"data-id="{}""#, esc(app.id()))),
+                "{}",
+                app.id()
+            );
+        }
+        assert!(html.contains(r#"<section id="swaps">"#));
+        assert!(html.contains(r#"href="/apps/zed/"><s>VS Code</s><strong>Zed</strong>"#));
+    }
+
+    #[test]
+    fn every_page_credits_the_people_who_make_rustyard() {
+        let index = Index::parse(bundled().as_bytes()).unwrap();
+        let names = credits::names();
+        for (path, html) in pages(&index) {
+            assert!(
+                html.contains(&format!(r#"<meta name="author" content="{names}">"#)),
+                "{path}"
+            );
+            assert!(
+                html.contains(&format!(r#"made by <a href="/about/">{names}</a>"#)),
+                "{path}"
+            );
+        }
+        let about = about_page();
+        for p in &PEOPLE {
+            assert!(about.contains(&format!("<h2>{}</h2>", p.name)), "{}", p.name);
+            assert!(about.contains(&format!(r#"href="{}""#, p.github)), "{}", p.name);
+            if let Some(l) = p.linkedin {
+                assert!(about.contains(&format!(r#"href="{l}">LinkedIn</a>"#)), "{}", p.name);
+                // In the structured data too, so search engines link the profiles.
+                assert!(about.contains(&format!(r#""{l}""#)), "{}", p.name);
+            }
+        }
+        let home = home(&index);
+        for p in &PEOPLE {
+            assert!(home.contains(&format!(r#""name":"{}""#, p.name)), "{}", p.name);
+        }
+        assert!(llms(&index).contains(&credits::summary()));
+        assert!(!about.contains("most of"), "a team effort, not one author");
+        assert!(about.contains(r#"<a href="https://wybe.me">Wybe Robotics</a>"#));
+    }
+
+    #[test]
+    fn star_counts_read_like_the_app() {
+        assert_eq!(stars(999), "999");
+        assert_eq!(stars(136_000), "136k");
+        assert_eq!(stars(136_400), "136.4k");
+    }
+
+    #[test]
+    fn app_pages_link_to_starring_their_own_repository() {
+        let index = Index::parse(bundled().as_bytes()).unwrap();
+        let pages = pages(&index);
+        for app in &index.apps {
+            let path = format!("apps/{}/", app.id());
+            let (_, html) = pages.iter().find(|(p, _)| *p == path).expect(&path);
+            let link = format!(
+                r#"<p class="star"><a class="button quiet" href="{}""#,
+                esc(&app.manifest.repository)
+            );
+            assert!(html.contains(&link), "{path}");
+        }
+        let (_, ripgrep) = pages.iter().find(|(p, _)| p == "apps/ripgrep/").unwrap();
+        let count = stars(index.app("ripgrep").unwrap().meta.stars);
+        assert!(ripgrep.contains(&format!(">★ Star on GitHub · {count}</a>")));
     }
 
     #[test]
@@ -1210,7 +1518,7 @@ mod tests {
         app.manifest.packages = [("winget", "A.Rg"), ("homebrew", "rg-x"), ("homebrew-cask", "rg-y")]
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .into();
-        let html = app_page(&index, &Icons::new(), index.app("ripgrep").unwrap());
+        let html = app_page(&index, index.app("ripgrep").unwrap());
         assert!(html.contains("<dt>Package managers</dt><dd>WinGet, Homebrew</dd>"));
         assert!(!html.contains("A.Rg") && !html.contains("rg-x"));
     }
@@ -1220,7 +1528,7 @@ mod tests {
         let mut index = Index::parse(bundled().as_bytes()).unwrap();
         let app = index.apps.iter_mut().find(|a| a.id() == "rustdesk").unwrap();
         app.manifest.description = Some("🖥 Remote </script> desktop".into());
-        let pages = pages(&index, &Icons::new());
+        let pages = pages(&index);
         let page = |p: &str| &pages.iter().find(|(path, _)| path == p).unwrap().1;
         let rustdesk = page("apps/rustdesk/");
         assert!(rustdesk.contains("alternative written in Rust</title>"));
@@ -1244,18 +1552,27 @@ mod tests {
         let app = index.apps.iter_mut().find(|a| a.id() == "rustdesk").unwrap();
         app.meta.partial_rust = true;
         app.meta.rust_percent = 44;
-        let pages = pages(&index, &Icons::new());
+        let pages = pages(&index);
         let page = |p: &str| &pages.iter().find(|(path, _)| path == p).unwrap().1;
         let rustdesk = page("apps/rustdesk/");
         assert!(
             rustdesk.contains("alternative partly written in Rust</title>"),
             "{rustdesk}"
         );
-        assert!(rustdesk.contains("Partly written in Rust: Rust is 44% of the code"));
+        // The label sits beside the name, and the note before the downloads.
+        assert!(
+            rustdesk.contains("<h1>RustDesk <span class=\"flag part\""),
+            "{rustdesk}"
+        );
+        assert!(rustdesk.contains(">Partly Rust · 44%</span></h1>"));
+        let note = rustdesk
+            .find("<p class=\"callout part\">Partly written in Rust: Rust is 44% of the code")
+            .unwrap();
+        assert!(note < rustdesk.find("<dl>").unwrap());
         let teamviewer = page("alternatives/teamviewer/");
         let (main, apart) = teamviewer.split_once("<h2>Partly written in Rust</h2>").unwrap();
         assert!(!main.contains("href=\"/apps/rustdesk/\""));
-        assert!(apart.contains("href=\"/apps/rustdesk/\"") && apart.contains("Partly Rust</span>"));
+        assert!(apart.contains("href=\"/apps/rustdesk/\"") && apart.contains("Partly Rust · 44%</span>"));
         assert!(page("alternatives/").contains("RustDesk (partly Rust)"));
     }
 
@@ -1273,7 +1590,7 @@ mod tests {
         let mut index = Index::parse(bundled().as_bytes()).unwrap();
         index.apps[0].manifest.description = Some("<script>alert(1)</script> \"x' & y".into());
         index.apps[0].meta.homepage = Some("javascript:alert(1)".into());
-        for (path, html) in pages(&index, &Icons::new()) {
+        for (path, html) in pages(&index) {
             assert!(
                 !html.contains("<script>alert") && !html.contains("javascript:"),
                 "{path}"

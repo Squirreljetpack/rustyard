@@ -23,7 +23,6 @@ pub enum Manager {
     Cargo,
 }
 
-/// What a manager is asked to do with a package.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Task {
     Install,
@@ -153,7 +152,6 @@ impl Manager {
         out
     }
 
-    /// Installed package managers on this machine.
     pub fn detect(os: Os) -> Vec<Manager> {
         Manager::ALL
             .into_iter()
@@ -254,7 +252,6 @@ impl Manager {
         words.join(" ")
     }
 
-    /// The exact command line, for display and execution.
     pub fn command(self, task: Task, pkg: &str) -> Result<CommandLine> {
         if !crate::manifest::is_valid_package(pkg) {
             bail!("invalid package name `{pkg}`");
@@ -320,11 +317,9 @@ impl Manager {
         self.parse_installed(pkg, &String::from_utf8_lossy(&out.stdout))
     }
 
-    /// Read the version out of what [`Manager::installed_version`] runs.
     fn parse_installed(self, pkg: &str, out: &str) -> Option<String> {
         // `tap/name` and `bucket/name` are listed by the name alone.
         let name = pkg.rsplit('/').next().unwrap_or(pkg);
-        // The words after the name, on the line that starts with it.
         fn after<'a>(line: &'a str, name: &str) -> Option<std::str::SplitWhitespace<'a>> {
             let mut words = line.split_whitespace();
             words
@@ -394,13 +389,18 @@ impl CommandLine {
     /// Run to completion. `interactive`: share the terminal (CLI). Otherwise
     /// (GUI) Windows gets its own console window, so tools that ask
     /// questions, like WinGet's agreement prompt, can still be answered.
+    /// `rustyard mcp` never runs WinGet or Scoop: on Windows the child would
+    /// still inherit its stdin and stdout.
     pub fn run(&self, interactive: bool) -> Result<()> {
         let mut cmd = Command::new(&self.program);
         cmd.args(&self.args);
         if !interactive {
             // The new console is also where its input and output go.
+            // Elsewhere its output goes to stderr: `rustyard mcp` speaks
+            // to the agent on stdout, and a manager's progress there would
+            // break the messages.
             #[cfg(not(windows))]
-            cmd.stdin(std::process::Stdio::null());
+            cmd.stdin(std::process::Stdio::null()).stdout(std::io::stderr());
             #[cfg(windows)]
             {
                 use std::os::windows::process::CommandExt;
@@ -417,7 +417,7 @@ impl CommandLine {
 }
 
 /// `winget upgrade` reports "no newer version" as a failure (0x8A15002B).
-fn nothing_newer(args: &[String], code: Option<i32>) -> bool {
+pub(crate) fn nothing_newer(args: &[String], code: Option<i32>) -> bool {
     args.first().is_some_and(|a| a == "upgrade") && code == Some(0x8A15_002B_u32 as i32)
 }
 

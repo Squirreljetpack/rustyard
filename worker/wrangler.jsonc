@@ -1,0 +1,23 @@
+// Deploy: `npx wrangler deploy` (runs the build below). CI deploys on main.
+{
+  "name": "rustyard-api",
+  "main": "build/index.js",
+  "compatibility_date": "2026-12-16",
+  // CI builds first and sets RUSTYARD_PREBUILT, so the deploy step (which
+  // holds the token) runs no build scripts.
+  "build": {
+    "command": "[ -n \"$RUSTYARD_PREBUILT\" ] || (cargo install -q worker-build@0.9.0 && worker-build --release)"
+  },
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "api.rustyard.store", "custom_domain": true }],
+  "vars": {
+    // index.json and the other public files, built by the Site workflow.
+    "DATA_URL": "https://rustyard.store/api/v1"
+  },
+  "ratelimits": [
+    { "name": "RATE_LIMITER", "namespace_id": "1001", "simple": { "limit": 60, "period": 60 } }
+  ],
+  // No request logs: queries are not recorded.
+  "observability": { "enabled": false }
+}

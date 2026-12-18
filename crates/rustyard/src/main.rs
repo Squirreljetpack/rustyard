@@ -1,6 +1,7 @@
 mod cli;
 #[cfg(feature = "gui")]
 mod gui;
+mod mcp;
 
 use clap::Parser;
 use std::process::ExitCode;
@@ -162,7 +163,6 @@ fn report_in_a_box_on_panic() {
     }));
 }
 
-/// A message box, for errors no console is left to show.
 #[cfg(all(windows, feature = "gui"))]
 fn show_error(message: &str) {
     #[link(name = "user32")]
