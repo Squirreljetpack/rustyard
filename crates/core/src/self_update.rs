@@ -290,6 +290,7 @@ pub fn update(
         None => {}
     }
     clean_up(exe);
+    install::tidy(paths);
     let own = programs(release);
     let (asset, format) = match assets::resolve(&own, platform, Filter::default()) {
         Resolution::Selected { asset, format, .. } if format.is_archive() => (asset, format),

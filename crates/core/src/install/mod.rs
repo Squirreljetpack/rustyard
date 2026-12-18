@@ -64,6 +64,46 @@ impl Drop for Cleanup {
     }
 }
 
+/// A staging folder this old belongs to an install that was killed, closed
+/// or crashed, which `Cleanup` never saw end.
+const STAGE_MAX_AGE: u64 = 24 * 60 * 60;
+/// How long an installer stays after it was opened, to be run again.
+const INSTALLER_MAX_AGE: u64 = 7 * 24 * 60 * 60;
+
+/// Delete staging folders interrupted installs left behind and installers
+/// kept long enough. Costs two directory listings, so it runs before every
+/// install and self-update.
+pub fn tidy(paths: &Paths) {
+    tidy_at(paths, receipts::now());
+}
+
+fn tidy_at(paths: &Paths, now: u64) {
+    let old = |time: u64, max: u64| now.saturating_sub(time) > max;
+    for e in fs::read_dir(&paths.staging).into_iter().flatten().flatten() {
+        // `<id>-<pid>-<time>`, as `execute` and the self-update name them.
+        let started = e.file_name().to_str().and_then(|n| n.rsplit('-').next()?.parse().ok());
+        if started.is_some_and(|t| old(t, STAGE_MAX_AGE)) {
+            let _ = remove_path(&e.path());
+        }
+    }
+    for e in fs::read_dir(&paths.downloads).into_iter().flatten().flatten() {
+        // The installer keeps the time it was downloaded when it is moved
+        // here; a folder without one is dated by itself.
+        let modified = |m: std::io::Result<fs::Metadata>| m.ok()?.modified().ok();
+        let newest = fs::read_dir(e.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|f| modified(f.metadata()))
+            .max()
+            .or_else(|| modified(e.metadata()));
+        let secs = newest.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+        if secs.is_some_and(|t| old(t.as_secs(), INSTALLER_MAX_AGE)) {
+            let _ = remove_path(&e.path());
+        }
+    }
+}
+
 fn sanitize_file_name(name: &str) -> String {
     let s: String = name
         .chars()
@@ -134,6 +174,7 @@ pub fn execute(
     interactive: bool,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Receipt> {
+    tidy(paths);
     let base = Receipt {
         id: plan.id.clone(),
         name: plan.name.clone(),
@@ -291,6 +332,7 @@ pub fn execute(
     let mut receipt = receipt;
     let moved = crate::replace::refresh(&mut receipt, app);
     receipts::save(paths, &receipt)?;
+    settle(paths, &receipt.id);
     if moved {
         crate::replace::sync(paths)?;
     }
@@ -348,6 +390,7 @@ pub fn uninstall(r: &Receipt, paths: &Paths, interactive: bool) -> Result<Remova
         let _ = fs::remove_dir(&paths.desktop_entries);
     }
     receipts::delete(paths, &r.id)?;
+    settle(paths, &r.id);
     if !r.replaces.is_empty() {
         crate::replace::sync(paths)?;
     }

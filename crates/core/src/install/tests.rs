@@ -672,3 +672,115 @@ fn swaps_in_files_that_are_open() {
     drop(open);
     fs::remove_dir_all(dir).ok();
 }
+
+#[test]
+fn an_install_stopped_before_its_receipt_is_finished_next_time() {
+    let dir = crate::archive::tests::temp_dir("stopped");
+    let paths = Paths::under(dir.clone());
+    let host = Host {
+        platform: Platform::current().unwrap(),
+        managers: Vec::new(),
+        dpkg: false,
+        rpm: false,
+    };
+    let name = format!("tool{}", host.platform.exe_suffix());
+    let app = app(&["tool"]);
+    // Placing without saving the receipt is what a crash in between leaves.
+    let place_only = |data: &str| {
+        let content = dir.join("content");
+        fs::create_dir_all(&content).unwrap();
+        fs::write(content.join(&name), data).unwrap();
+        let r = receipt(Method::Managed { format: Format::Zip });
+        place(&app, &host, &paths, &content, &[ex(&name, true)], r)
+    };
+    let install = |data: &str| {
+        let r = place_only(data)?;
+        receipts::save(&paths, &r)?;
+        settle(&paths, &r.id);
+        Ok::<_, Error>(r)
+    };
+    let link = paths.bin.join(&name);
+    let pending = paths.receipts.join("tool.pending");
+
+    // A first install.
+    place_only("one").unwrap();
+    assert!(receipts::load(&paths, "tool").is_none() && pending.exists());
+    install("two").unwrap();
+    assert!(!pending.exists());
+
+    // An update; on Windows the copy in bin is already new.
+    place_only("three").unwrap();
+    install("four").unwrap();
+    assert_eq!(fs::read_to_string(&link).unwrap(), "four");
+
+    // Stopped between the folder and the copy in bin, which only Windows
+    // makes; elsewhere it is a link into the folder.
+    place_only("five").unwrap();
+    if cfg!(windows) {
+        fs::remove_file(&link).unwrap();
+        fs::write(&link, "four").unwrap();
+    }
+    install("six").unwrap();
+    assert_eq!(fs::read_to_string(&link).unwrap(), "six");
+
+    // It never makes someone else's file Rustyard's.
+    place_only("seven").unwrap();
+    fs::remove_file(&link).unwrap();
+    fs::write(&link, "own").unwrap();
+    assert!(install("eight").unwrap_err().0.contains("was changed"));
+    assert_eq!(fs::read_to_string(&link).unwrap(), "own");
+
+    // Nor a folder that is no longer what was put there.
+    let fresh = Paths::under(dir.join("fresh"));
+    let content = dir.join("content");
+    fs::create_dir_all(&content).unwrap();
+    fs::write(content.join(&name), "nine").unwrap();
+    let r = receipt(Method::Managed { format: Format::Zip });
+    place(&app, &host, &fresh, &content, &[ex(&name, true)], r.clone()).unwrap();
+    let own = fresh.apps.join("tool").join(&name);
+    fs::remove_file(&own).unwrap();
+    fs::write(&own, "mine").unwrap();
+    fs::create_dir_all(&content).unwrap();
+    fs::write(content.join(&name), "ten").unwrap();
+    let err = place(&app, &host, &fresh, &content, &[ex(&name, true)], r).unwrap_err();
+    assert!(err.0.contains("not recorded as Rustyard's"), "{err}");
+    assert_eq!(fs::read_to_string(&own).unwrap(), "mine");
+    assert!(!fresh.receipts.join("tool.pending").exists());
+    fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn tidies_what_interrupted_installs_left() {
+    let dir = crate::archive::tests::temp_dir("tidy");
+    let paths = Paths::under(dir.clone());
+    let now = receipts::now();
+    let stage = |name: String| {
+        let d = paths.staging.join(name);
+        fs::create_dir_all(d.join("dl")).unwrap();
+        fs::write(d.join("dl").join("a.zip"), "x").unwrap();
+        d
+    };
+    let killed = stage(format!("tool-12-{}", now - 2 * 24 * 60 * 60));
+    let running = stage(format!("tool-13-{}", now - 60));
+    let other = stage("notes".into());
+    let installer = |id: &str, age: u64| {
+        let d = paths.downloads.join(id);
+        fs::create_dir_all(&d).unwrap();
+        let f = d.join("setup.msi");
+        fs::write(&f, "x").unwrap();
+        let when = std::time::SystemTime::now() - std::time::Duration::from_secs(age);
+        fs::File::options()
+            .write(true)
+            .open(&f)
+            .unwrap()
+            .set_modified(when)
+            .unwrap();
+        d
+    };
+    let expired = installer("old", 8 * 24 * 60 * 60);
+    let recent = installer("new", 24 * 60 * 60);
+    tidy_at(&paths, now);
+    assert!(!killed.exists() && !expired.exists());
+    assert!(running.exists() && other.exists() && recent.exists());
+    fs::remove_dir_all(dir).ok();
+}
