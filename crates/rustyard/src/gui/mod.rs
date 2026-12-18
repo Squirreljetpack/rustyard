@@ -5,13 +5,13 @@ mod alternatives;
 mod apps;
 mod chrome;
 mod dialog;
-mod header;
 mod icons;
 mod library;
 mod own;
 mod pixels;
 mod progress;
 mod settings;
+mod sidebar;
 mod smooth;
 mod style;
 mod takeover;
@@ -41,9 +41,10 @@ use style::Tone;
 use takeover::{Choice, Choices};
 
 const FILL: Length = Length::Fill;
+const SIDEBAR: f32 = 224.0;
 /// The website's widest column, 1200 px less its margins.
 const PAGE_WIDTH: f32 = 1136.0;
-const PAGE_MARGIN: f32 = 32.0;
+const PAGE_MARGIN: f32 = 36.0;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub fn run() -> Result<(), String> {
@@ -682,6 +683,44 @@ fn panel<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
         .into()
 }
 
+/// A page with nothing to show yet, as the website's empty state: a panel
+/// with what will be here and, if there is one, the way to get it.
+fn empty<'a>(title: &'a str, body: &'a str, action: Option<(&'a str, Message)>) -> Element<'a, Message> {
+    let mut c = column![
+        text(title)
+            .size(17)
+            .font(style::SEMIBOLD)
+            .style(|t: &Theme| text::Style {
+                color: Some(style::heading(t)),
+            }),
+        muted(body).size(14.5).align_x(Alignment::Center),
+    ]
+    .spacing(6)
+    .max_width(460)
+    .align_x(Alignment::Center);
+    if let Some((label, msg)) = action {
+        c = c.push(Space::new().height(12)).push(
+            button(
+                text(label)
+                    .size(14)
+                    .font(style::MEDIUM)
+                    .height(FILL)
+                    .align_y(Alignment::Center),
+            )
+            .height(38)
+            .padding([0, 18])
+            .style(style::round(style::primary))
+            .on_press(msg),
+        );
+    }
+    container(c)
+        .width(FILL)
+        .padding([48, 24])
+        .center_x(FILL)
+        .style(style::card)
+        .into()
+}
+
 /// Rows under a hairline, split by quieter lines, as in a settings list.
 fn group<'a>(rows: Vec<Element<'a, Message>>) -> Element<'a, Message> {
     list(rows, [13, 4])
@@ -866,7 +905,7 @@ impl Rustyard {
 
     /// How wide the content column is in this window.
     fn page_width(&self) -> f32 {
-        (self.width - 2.0 * PAGE_MARGIN).min(PAGE_WIDTH)
+        (self.width - (SIDEBAR + 1.0) - 2.0 * PAGE_MARGIN).min(PAGE_WIDTH)
     }
 
     fn receipt(&self, id: &str) -> Option<&Receipt> {
@@ -983,9 +1022,9 @@ impl Rustyard {
         let bar_shown = bar.is_some();
         let main = smooth::smooth(
             scrollable(
-                container(container(content).max_width(PAGE_WIDTH))
+                container(container(content).width(FILL).max_width(PAGE_WIDTH))
                     .padding(iced::Padding {
-                        top: 20.0,
+                        top: 12.0,
                         right: PAGE_MARGIN,
                         bottom: 64.0,
                         left: PAGE_MARGIN,
@@ -994,7 +1033,8 @@ impl Rustyard {
             )
             .height(FILL),
         );
-        let body = column![self.header(), main, bar];
+        let divider = container(Space::new()).width(1).height(FILL).style(style::divider);
+        let body = row![self.sidebar(), divider, column![chrome::strip(true), main, bar]];
 
         let mut layers = stack![body].width(FILL).height(FILL);
         if let Some((msg, error)) = &self.notice {

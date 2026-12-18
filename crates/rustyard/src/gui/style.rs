@@ -3,7 +3,7 @@
 //! orange (#FD5501) for the logo, stars and where you are.
 
 use iced::widget::{button, container, progress_bar, text_input};
-use iced::{Border, Color, Font, Shadow, Theme, Vector, color, font, gradient, theme::Palette};
+use iced::{Border, Color, Font, Shadow, Theme, Vector, color, font, theme::Palette};
 
 /// Geist and Geist Mono (SIL Open Font License, `assets/fonts/OFL.txt`),
 /// loaded at start so every system shows the same type.
@@ -37,8 +37,6 @@ pub const ORANGE: Color = color!(0xfd5501);
 /// The colours of the theme the iced palette has no slot for.
 pub struct Forge {
     pub page: Color,
-    /// The warm ground under the header, which fades into the page.
-    pub hero: Color,
     /// The fill of a card on the page.
     pub card: Color,
     /// White in the light theme: search, buttons, logos, panels.
@@ -72,7 +70,6 @@ pub fn forge(theme: &Theme) -> Forge {
     if theme.extended_palette().is_dark {
         Forge {
             page: color!(0x191816),
-            hero: color!(0x2a221c),
             card: color!(0x201f1c),
             paper: color!(0x262522),
             hover: color!(0x2c2b27),
@@ -93,7 +90,6 @@ pub fn forge(theme: &Theme) -> Forge {
     } else {
         Forge {
             page: color!(0xfaf9f5),
-            hero: color!(0xf2e4d4),
             card: color!(0xfdfdfa),
             paper: color!(0xffffff),
             hover: color!(0xf4f2ea),
@@ -175,20 +171,6 @@ fn soft_shadow(theme: &Theme, y: f32, blur: f32, strength: f32) -> Shadow {
         color: Color { a: c.a * strength, ..c },
         offset: Vector::new(0.0, y),
         blur_radius: blur,
-    }
-}
-
-/// The header: the warm ground of the website's hero, fading into the page.
-pub fn header(theme: &Theme) -> container::Style {
-    let f = forge(theme);
-    container::Style {
-        background: Some(
-            gradient::Linear::new(std::f32::consts::PI)
-                .add_stop(0.0, f.hero)
-                .add_stop(1.0, f.page)
-                .into(),
-        ),
-        ..container::Style::default()
     }
 }
 
@@ -419,7 +401,7 @@ pub fn chip(theme: &Theme) -> container::Style {
     }
 }
 
-/// How many updates wait, beside Updates in the header.
+/// How many updates wait, beside Updates in the sidebar.
 pub fn count(theme: &Theme) -> container::Style {
     let f = forge(theme);
     let dark = theme.extended_palette().is_dark;
@@ -555,19 +537,22 @@ pub fn fit(theme: &Theme) -> container::Style {
     }
 }
 
-/// A link of the header; the current page is underlined in orange.
-pub fn nav_link(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+/// A page in the sidebar: the current one sits on a quiet fill, the others
+/// fill only under the pointer.
+pub fn side_link(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |theme, status| {
-        let over = if theme.extended_palette().is_dark {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.06)
-        } else {
-            Color::from_rgba8(60, 40, 20, 0.06)
-        };
+        let f = forge(theme);
         button::Style {
-            background: (hovered(status) && !active).then(|| over.into()),
-            text_color: heading(theme),
+            background: if active {
+                Some(f.chip.into())
+            } else if hovered(status) {
+                Some(f.hover.into())
+            } else {
+                None
+            },
+            text_color: if active { heading(theme) } else { f.body },
             border: Border {
-                radius: 999.0.into(),
+                radius: 8.0.into(),
                 ..Border::default()
             },
             ..button::Style::default()
@@ -575,12 +560,12 @@ pub fn nav_link(active: bool) -> impl Fn(&Theme, button::Status) -> button::Styl
     }
 }
 
-/// The underline of the current page in the header.
-pub fn underline(_: &Theme) -> container::Style {
+/// A small orange mark, as beside a step that is running.
+pub fn mark(_: &Theme) -> container::Style {
     container::background(ORANGE)
 }
 
-/// A button of the header: as round as the website's.
+/// A button as round as the website's.
 pub fn round(base: fn(&Theme, button::Status) -> button::Style) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |theme, status| {
         let mut s = base(theme, status);

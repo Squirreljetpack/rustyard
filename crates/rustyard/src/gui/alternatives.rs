@@ -293,7 +293,7 @@ impl Rustyard {
         Some(
             column![
                 hairline(),
-                container(container(content).max_width(PAGE_WIDTH))
+                container(container(content).width(FILL).max_width(PAGE_WIDTH))
                     .padding([14, PAGE_MARGIN as u16])
                     .center_x(FILL)
                     .style(style::bar),

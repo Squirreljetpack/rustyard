@@ -19,7 +19,7 @@ fn wide<'a>(label: impl text::IntoFragment<'a>, style: ButtonStyle) -> iced::wid
 /// A card of the catalog is as tall as the website's with three lines of
 /// description; the name and what it replaces get a line each.
 const CARD_HEIGHT: f32 = 272.0;
-const CARD_MIN: f32 = 300.0;
+const CARD_MIN: f32 = 280.0;
 const GAP: f32 = 18.0;
 
 /// `s` cut to `n` characters, with an ellipsis where it was cut.
@@ -156,8 +156,8 @@ impl Rustyard {
             )
         });
         let line = width - 44.0;
-        let big = (line / 11.6) as usize;
-        let about = (3.0 * line / 7.4) as usize;
+        let big = (line / 12.2) as usize;
+        let about = (3.0 * line / 8.2) as usize;
 
         let mut marks = column![].spacing(6).align_x(Alignment::End);
         if !old.is_empty() {
@@ -570,9 +570,6 @@ impl Rustyard {
         .wrap();
         let own = self.query.is_empty().then(|| self.own_update_row()).flatten();
         let mut col = column![column![own, headline, search_box].spacing(16)].spacing(32);
-        if self.query.is_empty() {
-            col = col.push(pixels::yard(11));
-        }
         // A copy run from a download is offered a lasting home instead.
         if self.installable && !self.config.start_menu_answered && self.query.is_empty() {
             col = col.push(panel(

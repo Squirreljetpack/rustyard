@@ -35,7 +35,7 @@ fn notice<'a>(
     });
     container(
         row![
-            container(Space::new()).width(7).height(7).style(style::underline),
+            container(Space::new()).width(7).height(7).style(style::mark),
             text(headline).size(13).font(style::SEMIBOLD),
             aside.map(|a| muted(a).size(13)),
             action.map(|a| container(a).padding(iced::Padding::ZERO.left(6))),
@@ -142,19 +142,11 @@ impl Rustyard {
         let mut col = column![heading("Installed", sub)].spacing(22);
         if self.receipts.is_empty() {
             return col
-                .push(muted("Nothing installed yet. Find something on Discover.").size(14.5))
-                .push(
-                    button(
-                        text("Go to Discover")
-                            .size(13.5)
-                            .font(style::MEDIUM)
-                            .align_y(Alignment::Center),
-                    )
-                    .height(36)
-                    .padding([0, 16])
-                    .style(style::primary)
-                    .on_press(Message::Nav(Page::Discover)),
-                )
+                .push(empty(
+                    "Nothing installed yet",
+                    "Apps you install with Rustyard show up here, ready to open, update or uninstall.",
+                    Some(("Browse apps", Message::Nav(Page::Discover))),
+                ))
                 .into();
         }
         let mut list_rows = Vec::new();
@@ -315,7 +307,11 @@ impl Rustyard {
         let mut col = column![top].spacing(22);
         let own = self.own_update_row();
         if updates.is_empty() && own.is_none() {
-            col = col.push(group(vec![muted("Everything is up to date.").size(14.5).into()]));
+            col = col.push(empty(
+                "Everything is up to date",
+                "New versions of the apps Rustyard installed show up here.",
+                None,
+            ));
         }
         col = col.push(own);
         let mut rows = Vec::new();

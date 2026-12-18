@@ -1,8 +1,7 @@
 //! The pixel look of rustyard.store, drawn from plain quads: a dissolve along
-//! the top edge of a card, and a strip of shipping containers on dissolving
-//! ground under the Discover header. Every cell comes from a small
-//! deterministic function, so the art is the same on every frame and every
-//! computer, and fits any width.
+//! the top edge of a card, and small pixel icons. Every cell comes from a
+//! small deterministic function, so the art is the same on every frame and
+//! every computer, and fits any width.
 
 use iced::advanced::widget::Tree;
 use iced::advanced::{Layout, Widget, layout, mouse, renderer};
@@ -36,14 +35,9 @@ impl Ink {
     }
 }
 
-const OUTLINE: Color = color!(0x1c1411);
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Paint {
     Base(Ink),
-    Shade(Ink),
-    Light(Ink),
-    Outline,
     /// The base colour a third (1) or two thirds (2) of the way to the page.
     Fade(Ink, u8),
 }
@@ -52,9 +46,6 @@ impl Paint {
     fn color(self, page: Color) -> Color {
         match self {
             Paint::Base(i) => i.colors()[0],
-            Paint::Shade(i) => i.colors()[1],
-            Paint::Light(i) => i.colors()[2],
-            Paint::Outline => OUTLINE,
             Paint::Fade(i, step) => mix(i.colors()[0], page, f32::from(step) / 3.0),
         }
     }
@@ -100,103 +91,9 @@ fn dissolve_cell(ink: Ink, col: u32, row: u32, seed: u32) -> Option<Paint> {
     })
 }
 
-const CRATE_ROWS: u32 = 5;
-const LEVELS: u32 = 2;
-const STACK_ROWS: u32 = CRATE_ROWS * LEVELS;
-const YARD_ROWS: u32 = STACK_ROWS + DISSOLVE.len() as u32;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Crate {
-    x: u32,
-    width: u32,
-    /// 0 on the ground, 1 stacked on top.
-    level: u32,
-    ink: Ink,
-}
-
-/// Clusters of containers with room between them, some stacked two high.
-fn crates(cols: u32, seed: u32) -> Vec<Crate> {
-    let mut out = Vec::new();
-    let pick = |n: u32| match hash(n, 7, seed) % 20 {
-        0..=8 => Ink::Orange,
-        9..=14 => Ink::Rust,
-        _ => Ink::Char,
-    };
-    let mut x = 2 + hash(0, 1, seed) % 8;
-    let mut n = 0;
-    while x + 12 <= cols {
-        let start = x;
-        let count = 1 + hash(n, 2, seed) % 3;
-        for _ in 0..count {
-            n += 1;
-            let width = 12 + hash(n, 3, seed) % 5;
-            if x + width > cols {
-                break;
-            }
-            out.push(Crate {
-                x,
-                width,
-                level: 0,
-                ink: pick(n),
-            });
-            x += width + 1;
-        }
-        let span = (x - start).saturating_sub(1);
-        if span >= 12 && hash(n, 4, seed) % 100 < 55 {
-            n += 1;
-            let width = (12 + hash(n, 5, seed) % 4).min(span);
-            let offset = hash(n, 6, seed) % (span - width + 1);
-            out.push(Crate {
-                x: start + offset,
-                width,
-                level: 1,
-                ink: pick(n),
-            });
-        }
-        n += 1;
-        x += 8 + hash(n, 8, seed) % 24;
-    }
-    out
-}
-
-fn crate_cell(c: &Crate, col: u32, row: u32) -> Paint {
-    let (cx, cy) = (col - c.x, row);
-    let edge = cx == 0 || cx + 1 == c.width || cy == 0 || cy + 1 == CRATE_ROWS;
-    if edge || (c.width > 8 && cx + 4 == c.width) {
-        Paint::Outline
-    } else if cy == 1 {
-        Paint::Light(c.ink)
-    } else if cx % 2 == 0 {
-        Paint::Shade(c.ink)
-    } else {
-        Paint::Base(c.ink)
-    }
-}
-
-fn yard_cell(crates: &[Crate], col: u32, row: u32, seed: u32) -> Option<Paint> {
-    if row >= STACK_ROWS {
-        let ground = row - STACK_ROWS;
-        return dissolve_cell(Ink::Char, col, ground, seed).map(|p| match p {
-            Paint::Base(_) if unit(col, ground, seed ^ 0x27d4_eb2f) < 0.2 => Paint::Shade(Ink::Char),
-            p => p,
-        });
-    }
-    let level = LEVELS - 1 - row / CRATE_ROWS;
-    let c = crates
-        .iter()
-        .find(|c| c.level == level && (c.x..c.x + c.width).contains(&col))?;
-    Some(crate_cell(c, col, row % CRATE_ROWS))
-}
-
-#[derive(Debug, Clone, Copy)]
-enum Art {
-    Dissolve(Ink),
-    Yard,
-}
-
 /// A strip of pixel art as wide as its place and a fixed number of cells tall.
 pub struct Pixels {
-    art: Art,
+    ink: Ink,
     cell: f32,
     seed: u32,
     /// The radius of the card corners the strip sits in; cells outside them
@@ -212,19 +109,7 @@ pub struct Pixels {
 /// The dissolve along the top edge of a card.
 pub fn dissolve(ink: Ink, seed: u32) -> Pixels {
     Pixels {
-        art: Art::Dissolve(ink),
-        cell: 4.0,
-        seed,
-        corner: 0.0,
-        paper: false,
-        strength: 1.0,
-    }
-}
-
-/// Containers on dissolving ground.
-pub fn yard(seed: u32) -> Pixels {
-    Pixels {
-        art: Art::Yard,
+        ink,
         cell: 4.0,
         seed,
         corner: 0.0,
@@ -257,10 +142,7 @@ impl Pixels {
     }
 
     fn rows(&self) -> u32 {
-        match self.art {
-            Art::Dissolve(_) => DISSOLVE.len() as u32,
-            Art::Yard => YARD_ROWS,
-        }
+        DISSOLVE.len() as u32
     }
 
     /// Whether the middle of the cell from `x0` to `x1`, `y0` down, lies
@@ -306,21 +188,13 @@ impl<M, R: iced::advanced::Renderer> Widget<M, Theme, R> for Pixels {
         };
         let cell = self.cell;
         let cols = (bounds.width / cell).ceil() as u32;
-        let crates = match self.art {
-            Art::Yard => crates(cols, self.seed),
-            Art::Dissolve(_) => Vec::new(),
-        };
         let paint = |col: u32, row: u32| -> Option<Color> {
             let x0 = col as f32 * cell;
             let x1 = (x0 + cell).min(bounds.width);
             if self.outside_corner(x0, x1, row as f32 * cell, bounds.width) {
                 return None;
             }
-            let p = match self.art {
-                Art::Dissolve(ink) => dissolve_cell(ink, col, row, self.seed),
-                Art::Yard => yard_cell(&crates, col, row, self.seed),
-            };
-            p.map(|p| mix(page, p.color(page), self.strength))
+            dissolve_cell(self.ink, col, row, self.seed).map(|p| mix(page, p.color(page), self.strength))
         };
         for row in 0..self.rows() {
             let mut col = 0;
@@ -473,41 +347,13 @@ mod tests {
 
     #[test]
     fn the_art_is_the_same_every_time() {
-        assert_eq!(crates(240, 9), crates(240, 9));
-        assert_ne!(crates(240, 9), crates(240, 10));
-    }
-
-    #[test]
-    fn containers_fit_and_stack_on_others() {
-        for cols in [40, 120, 260, 400] {
-            let all = crates(cols, 1);
-            assert!(!all.is_empty());
-            for c in &all {
-                assert!(c.x + c.width <= cols);
-                assert!(c.width >= 12);
-            }
-            for top in all.iter().filter(|c| c.level == 1) {
-                let under = |x: u32| {
-                    all.iter()
-                        .any(|c| c.level == 0 && (c.x..c.x + c.width + 1).contains(&x))
-                };
-                assert!((top.x..top.x + top.width).all(under), "{top:?} floats");
-            }
-        }
-    }
-
-    #[test]
-    fn a_container_has_an_outline() {
-        let c = Crate {
-            x: 10,
-            width: 14,
-            level: 0,
-            ink: Ink::Rust,
+        let cells = |seed| {
+            (0..200)
+                .map(|c| dissolve_cell(Ink::Orange, c, 1, seed))
+                .collect::<Vec<_>>()
         };
-        assert_eq!(crate_cell(&c, 10, 2), Paint::Outline);
-        assert_eq!(crate_cell(&c, 15, 0), Paint::Outline);
-        assert_eq!(crate_cell(&c, 15, 1), Paint::Light(Ink::Rust));
-        assert!(matches!(crate_cell(&c, 15, 2), Paint::Base(_) | Paint::Shade(_)));
+        assert_eq!(cells(9), cells(9));
+        assert_ne!(cells(9), cells(10));
     }
 
     #[test]
