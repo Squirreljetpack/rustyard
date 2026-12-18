@@ -312,7 +312,15 @@ impl Rustyard {
                     row.step = step;
                 }
             }
-            Message::Tick(at) => self.now = at,
+            Message::Tick(at) => {
+                self.now = at;
+                if self.frames < 2 {
+                    self.frames += 1;
+                    if self.frames == 2 {
+                        crate::renderer::confirm_started();
+                    }
+                }
+            }
             Message::HideRun => {
                 if let Some(r) = &mut self.run {
                     r.hidden = true;

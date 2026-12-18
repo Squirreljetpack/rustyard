@@ -253,6 +253,8 @@ struct Rustyard {
     now: std::time::Instant,
     /// The first app Rustyard installed, while the ask to star Rustyard is open.
     star_offer: Option<String>,
+    /// Frames counted until the second, which means the first was presented.
+    frames: u8,
 }
 
 const RECHECK: std::time::Duration = std::time::Duration::from_secs(60 * 60);
@@ -681,6 +683,7 @@ impl Rustyard {
             runs: 0,
             now: std::time::Instant::now(),
             star_offer: None,
+            frames: 0,
         };
         // One conditional request on start, and one an hour after that, keeps
         // the registry (and so update information) fresh; nothing else
@@ -703,7 +706,9 @@ impl Rustyard {
     }
 
     fn subscription(&self) -> iced::Subscription<Message> {
-        let moving = self.run.as_ref().is_some_and(|r| !r.hidden && r.moving());
+        // Frames run while a bar moves, and for the first two frames, which
+        // tell the renderer the window was presented.
+        let moving = self.run.as_ref().is_some_and(|r| !r.hidden && r.moving()) || self.frames < 2;
         iced::Subscription::batch([
             iced::system::theme_changes().map(Message::SystemTheme),
             iced::window::resize_events().map(|(_, size)| Message::Resized(size.width)),
