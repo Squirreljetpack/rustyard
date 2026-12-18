@@ -15,8 +15,9 @@ use rustyard_core::registry::{App, FEATURED, Incumbent, Index};
 use rustyard_core::version;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
+use std::io::Cursor;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -47,12 +48,14 @@ fn main() -> ExitCode {
 
 fn build(index: &Path, out: &Path) -> rustyard_core::Result<usize> {
     let raw = std::fs::read(index)?;
-    let index = Index::parse(&raw)?;
+    let mut index = Index::parse(&raw)?;
     for (path, bytes) in api_files(&index, &raw)? {
         let file = out.join(path);
         std::fs::create_dir_all(file.parent().expect("API files are in a folder"))?;
         std::fs::write(file, bytes)?;
     }
+    // After the API files, which keep the registry's own logo addresses.
+    local_icons(&mut index, out);
     let pages = pages(&index);
     for (path, html) in &pages {
         let dir = out.join(path);
@@ -120,6 +123,90 @@ fn not_found() -> String {
 <link rel=\"stylesheet\" href=\"{}\"><main><h1>Nothing here.</h1><p><a href=\"/\">Search all applications</a></p></main></html>\n",
         asset("style.css")
     )
+}
+
+/// Logos are shown at 44 CSS pixels; twice that stays sharp on high-density
+/// screens.
+const ICON_SIZE: u32 = 88;
+/// Logos are other people's files, so their size is capped before and while
+/// decoding them.
+const ICON_MAX_DOWNLOAD: u64 = 4 * 1024 * 1024;
+const ICON_MAX_SIDE: u32 = 4096;
+
+/// Shrink a downloaded logo to at most `ICON_SIZE` square (the page shows it
+/// whole, `object-fit: contain`) and encode it as a PNG.
+fn shrink_icon(bytes: &[u8]) -> Option<Vec<u8>> {
+    use image::{ImageFormat, ImageReader, Limits, codecs::png, imageops::FilterType};
+    let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
+    if !matches!(reader.format(), Some(ImageFormat::Png | ImageFormat::Jpeg)) {
+        return None;
+    }
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(ICON_MAX_SIDE);
+    limits.max_image_height = Some(ICON_MAX_SIDE);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    let mut img = reader.decode().ok()?;
+    if img.width() > ICON_SIZE || img.height() > ICON_SIZE {
+        img = img.resize(ICON_SIZE, ICON_SIZE, FilterType::Lanczos3);
+    }
+    // Most logos are opaque, often with an alpha channel all the same:
+    // dropping it saves a quarter of the pixels.
+    let rgba = img.to_rgba8();
+    let img = if rgba.pixels().any(|p| p[3] < 255) {
+        image::DynamicImage::ImageRgba8(rgba)
+    } else {
+        image::DynamicImage::ImageRgb8(img.to_rgb8())
+    };
+    let mut out = Vec::new();
+    let encoder = png::PngEncoder::new_with_quality(&mut out, png::CompressionType::Best, png::FilterType::Adaptive);
+    img.write_with_encoder(encoder).ok()?;
+    Some(out)
+}
+
+/// Fetch every logo once, shrink it and write it under `out/icons/` with a
+/// name from its contents, then point the apps at that copy, so visitors never
+/// load a logo from elsewhere. A logo that cannot be fetched or read is
+/// dropped, and its tile shows a letter instead.
+fn local_icons(index: &mut Index, out: &Path) {
+    let urls: BTreeSet<String> = index
+        .apps
+        .iter()
+        .filter_map(|a| a.meta.icon.clone())
+        .filter(|u| u.starts_with("https://"))
+        .collect();
+    let urls: Vec<String> = urls.into_iter().collect();
+    let dir = out.join("icons");
+    let mut icons = BTreeMap::new();
+    if !urls.is_empty() && std::fs::create_dir_all(&dir).is_ok() {
+        for chunk in urls.chunks(8) {
+            std::thread::scope(|s| {
+                let jobs: Vec<_> = chunk
+                    .iter()
+                    .map(|url| {
+                        let dir = &dir;
+                        s.spawn(move || {
+                            let bytes = rustyard_core::net::get_bytes(url, ICON_MAX_DOWNLOAD)
+                                .map_err(|e| eprintln!("icon {url}: {e}"))
+                                .ok()?;
+                            let Some(png) = shrink_icon(&bytes) else {
+                                eprintln!("icon {url}: not a PNG or JPEG image this can read");
+                                return None;
+                            };
+                            let name = format!("{}.png", rustyard_core::net::hex(&Sha256::digest(&png)[..8]));
+                            std::fs::write(dir.join(&name), &png).ok()?;
+                            Some((url.clone(), format!("/icons/{name}")))
+                        })
+                    })
+                    .collect();
+                icons.extend(jobs.into_iter().filter_map(|j| j.join().ok().flatten()));
+            });
+        }
+    }
+    println!("fetched {} of {} logos", icons.len(), urls.len());
+    for app in &mut index.apps {
+        app.meta.icon = app.meta.icon.as_ref().and_then(|u| icons.get(u)).cloned();
+    }
 }
 
 /// Text for HTML, including attribute values. Descriptions come from other
@@ -569,7 +656,7 @@ fn layout(title: &str, description: &str, path: &str, body: &str) -> String {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' https:; base-uri 'none'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; base-uri 'none'; form-action 'self'">
 <meta name="referrer" content="no-referrer">
 <title>{title}</title>
 <meta name="description" content="{description}">
@@ -603,8 +690,10 @@ fn layout(title: &str, description: &str, path: &str, body: &str) -> String {
     )
 }
 
+/// The app's logo, from the site's own copy (see [`local_icons`]), or its
+/// first letter.
 fn tile(app: &App) -> String {
-    match app.meta.icon.as_deref().filter(|u| u.starts_with("https://")) {
+    match app.meta.icon.as_deref().filter(|u| u.starts_with("/icons/")) {
         Some(url) => format!(
             r#"<img class="tile" src="{}" width="44" height="44" alt="" loading="lazy">"#,
             esc(url)
@@ -1390,6 +1479,42 @@ mod tests {
                 assert!(known, "{path} links to /{link}");
             }
         }
+    }
+
+    #[test]
+    fn logos_are_served_from_the_site() {
+        let mut index = Index::parse(bundled().as_bytes()).unwrap();
+        let app = index.apps.iter().find(|a| a.meta.icon.is_some()).unwrap();
+        let url = app.meta.icon.clone().unwrap();
+        // Not fetched: the letter, never the remote file.
+        assert!(tile(app).starts_with("<span class=\"tile\""));
+        for (path, html) in pages(&index) {
+            assert!(!html.contains(&url) && !html.contains("src=\"https:"), "{path}");
+            assert!(html.contains("img-src 'self';"), "{path}");
+        }
+        let id = app.id().to_string();
+        let app = index.apps.iter_mut().find(|a| a.id() == id).unwrap();
+        app.meta.icon = Some("/icons/abc.png".into());
+        assert!(tile(app).contains(r#"src="/icons/abc.png""#));
+    }
+
+    fn png(w: u32, h: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        image::DynamicImage::new_rgba8(w, h)
+            .write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn logos_are_shrunk_and_capped() {
+        let small = |bytes: &[u8]| image::load_from_memory(&shrink_icon(bytes).unwrap()).unwrap();
+        let big = small(&png(1254, 627));
+        assert_eq!((big.width(), big.height()), (88, 44));
+        let tiny = small(&png(32, 32));
+        assert_eq!((tiny.width(), tiny.height()), (32, 32));
+        assert!(shrink_icon(&png(ICON_MAX_SIDE + 1, 1)).is_none());
+        assert!(shrink_icon(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>").is_none());
     }
 
     #[test]
