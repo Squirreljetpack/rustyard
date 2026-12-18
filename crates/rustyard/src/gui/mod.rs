@@ -31,6 +31,7 @@ use rustyard_core::start_menu::{self, Own};
 use rustyard_core::{oxidize, pathenv, search, self_update, version};
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use style::Tone;
 
@@ -192,7 +193,8 @@ struct Rustyard {
     paths: Paths,
     config: Config,
     host: Host,
-    index: Index,
+    /// Shared with the worker threads (logos, sync, scan) instead of copied.
+    index: Arc<Index>,
     receipts: Vec<Receipt>,
     page: Page,
     detail: Option<String>,
@@ -561,7 +563,7 @@ impl Rustyard {
         std::thread::spawn(move || {
             managers.managers();
         });
-        let index = registry::load(&paths);
+        let index = Arc::new(registry::load(&paths));
         let receipts = receipts::load_all(&paths);
         let pending = install::updates(&index, &receipts);
         let own = cfg!(windows).then(|| start_menu::own_state(&paths));
@@ -827,9 +829,9 @@ mod tests {
     #[test]
     fn a_release_published_while_open_is_offered() {
         let mut app = opened();
-        app.index.rustyard = None;
+        Arc::make_mut(&mut app.index).rustyard = None;
         assert!(app.own_release().is_none());
-        let mut index = app.index.clone();
+        let mut index = (*app.index).clone();
         index.rustyard = Some(self_update::Release {
             version: "v999.0.0".into(),
             assets: Vec::new(),
@@ -848,7 +850,7 @@ mod tests {
         app.icons.clear();
         let before = app.load_icons().units();
         app.icons.clear();
-        let index = app.index.clone();
+        let index = (*app.index).clone();
         let task = app.update(Message::Synced(Ok(Some(index))));
         assert_eq!(task.units(), before + 1, "logos and a new plan for the open page");
     }

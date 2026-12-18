@@ -471,7 +471,7 @@ impl Rustyard {
                 self.syncing = false;
                 match r {
                     Ok(Some(i)) => {
-                        self.index = i;
+                        self.index = Arc::new(i);
                         self.refresh_updates();
                         self.plans.clear();
                         self.sync_status = "updated".into();

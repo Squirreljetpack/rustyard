@@ -306,15 +306,27 @@ impl Index {
 
 /// Load the newest index available locally: the cached download, or the
 /// snapshot compiled into the binary.
+///
+/// Full parsing and validation is most of the start-up time, so the
+/// snapshot is only fully parsed when it is the one used: the cache, which
+/// is nearly always the newer one, is compared with its timestamp alone.
 pub fn load(paths: &Paths) -> Index {
-    let bundled = Index::parse(BUNDLED.as_bytes()).expect("bundled registry index is valid");
-    match std::fs::read(cache_file(paths))
+    let cached = std::fs::read(cache_file(paths))
         .ok()
-        .and_then(|b| Index::parse(&b).ok())
-    {
-        Some(cached) if cached.generated_at >= bundled.generated_at => cached,
-        _ => bundled,
+        .and_then(|b| Index::parse(&b).ok());
+    match cached {
+        Some(c) if generated_at(BUNDLED.as_bytes()).is_some_and(|b| c.generated_at >= b) => c,
+        _ => Index::parse(BUNDLED.as_bytes()).expect("bundled registry index is valid"),
     }
+}
+
+/// An index's `generated_at` without building its applications.
+fn generated_at(bytes: &[u8]) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Stamp {
+        generated_at: String,
+    }
+    serde_json::from_slice::<Stamp>(bytes).ok().map(|s| s.generated_at)
 }
 
 fn cache_file(paths: &Paths) -> std::path::PathBuf {
@@ -646,6 +658,33 @@ mod tests {
         let e = gunzip(&bomb, 9_999).unwrap_err().to_string();
         assert!(e.contains("larger than 9999 bytes"), "{e}");
         assert!(gunzip(&gzip(json)[..10], 100).is_err(), "truncated");
+    }
+
+    #[test]
+    fn load_uses_the_cache_only_when_it_is_valid_and_not_older() {
+        let dir = crate::archive::tests::temp_dir("registry-load");
+        let paths = Paths::under(dir.clone());
+        std::fs::create_dir_all(&paths.cache).unwrap();
+        let bundled = Index::parse(BUNDLED.as_bytes()).unwrap();
+        assert_eq!(load(&paths), bundled, "no cache");
+        let cached = |generated_at: &str| {
+            let mut i = bundled.clone();
+            i.generated_at = generated_at.into();
+            i.apps.truncate(1);
+            std::fs::write(cache_file(&paths), serde_json::to_vec(&i).unwrap()).unwrap();
+            i
+        };
+        let newer = cached("2999-01-01T00:00:00Z");
+        assert_eq!(load(&paths), newer);
+        cached("2000-01-01T00:00:00Z");
+        assert_eq!(load(&paths), bundled, "older than the snapshot");
+        let mut invalid = serde_json::to_value(&newer).unwrap();
+        invalid["schema"] = 99.into();
+        std::fs::write(cache_file(&paths), invalid.to_string()).unwrap();
+        assert_eq!(load(&paths), bundled, "newer but invalid");
+        std::fs::write(cache_file(&paths), "{\"generated_at\": \"2999").unwrap();
+        assert_eq!(load(&paths), bundled, "truncated");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
