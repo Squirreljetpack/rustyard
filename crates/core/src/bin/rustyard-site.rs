@@ -201,6 +201,9 @@ fn build(index: &Path, out: &Path, search: Option<&Path>) -> rustyard_core::Resu
     for (name, bytes) in files.into_iter().chain(STATIC_FILES) {
         std::fs::write(out.join(name), bytes)?;
     }
+    for (name, svg) in star_chart_files(&own_star_times(), unix_now()) {
+        std::fs::write(out.join(name), svg)?;
+    }
     Ok(pages.len())
 }
 
@@ -1096,14 +1099,46 @@ fn star_chart(times: &[i64], now: i64) -> String {
     svg
 }
 
+/// The star chart as files of its own, `stars-dark.svg` and `stars-light.svg`,
+/// for the README. GitHub's image proxy keeps them no longer than the
+/// Pages cache allows, so the README's chart follows each hourly build.
+fn star_chart_files(times: &[i64], now: i64) -> Vec<(&'static str, String)> {
+    let chart = star_chart(times, now);
+    let Some((open, rest)) = chart.split_once('>') else {
+        return Vec::new();
+    };
+    let open = open.replacen(
+        "<svg ",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="640" height="222" "#,
+        1,
+    );
+    [
+        ("stars-dark.svg", "#232329", "#85858f", "#f1f1f3", "0.12"),
+        ("stars-light.svg", "#e3e3e7", "#686872", "#16161a", "0.1"),
+    ]
+    .into_iter()
+    .map(|(name, line, faint, text, soft)| {
+        let style = format!(
+            r#"<style>.sh-grid{{stroke:{line}}}.sh-axis{{fill:{faint};font:11px {SVG_FONT}}}.sh-area{{fill:rgb(253 85 1 / {soft})}}.sh-line{{fill:none;stroke:#fd5501;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}}.sh-end{{fill:#fd5501}}.sh-total{{fill:{text};font:600 13px {SVG_FONT}}}.sh-hit{{fill:transparent}}</style>"#
+        );
+        (name, format!("{open}>{style}{rest}\n"))
+    })
+    .collect()
+}
+
+const SVG_FONT: &str = r#""Helvetica Neue",-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif"#;
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
 /// The closing pitch to star the project, with how its stars added up.
 /// Empty when the build has no star times.
 fn star_history() -> String {
     let times = own_star_times();
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64);
-    let chart = star_chart(&times, now);
+    let chart = star_chart(&times, unix_now());
     if chart.is_empty() {
         return String::new();
     }
@@ -2658,5 +2693,23 @@ mod tests {
         assert!(svg.contains("<title>329 stars by Dec 18, 15:00 UTC</title>"));
         assert_eq!(round_step(83), 100);
         assert_eq!(round_step(3), 5);
+    }
+
+    #[test]
+    fn star_chart_files_stand_alone_in_both_themes() {
+        assert!(star_chart_files(&[], 0).is_empty());
+        let first = unix_time("2026-12-17T09:00:00Z").unwrap();
+        let files = star_chart_files(&[first, first + 60], first + 3600);
+        let names: Vec<_> = files.iter().map(|(n, _)| *n).collect();
+        assert_eq!(names, ["stars-dark.svg", "stars-light.svg"]);
+        for (_, svg) in &files {
+            assert!(svg.starts_with(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="640" height="222" viewBox="0 0 640 222""#
+            ));
+            assert!(svg.contains(".sh-hit{fill:transparent}"));
+            assert!(svg.contains(">2</text>"));
+            assert!(svg.trim_end().ends_with("</svg>"));
+        }
+        assert!(files[0].1.contains("#f1f1f3") && files[1].1.contains("#16161a"));
     }
 }
