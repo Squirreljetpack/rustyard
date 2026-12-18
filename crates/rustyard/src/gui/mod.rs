@@ -539,14 +539,18 @@ impl Rustyard {
 
     fn boot_in(paths: Paths) -> (Self, Task<Message>) {
         let config = Config::load(&paths);
-        let host = Host::detect().unwrap_or(Host {
-            platform: rustyard_core::platform::Platform {
+        let host = Host::detect().unwrap_or_else(|| {
+            let platform = rustyard_core::platform::Platform {
                 os: Os::Linux,
                 arch: rustyard_core::platform::Arch::X86_64,
-            },
-            managers: Vec::new(),
-            dpkg: false,
-            rpm: false,
+            };
+            Host::with_managers(platform, Vec::new())
+        });
+        // Look for package managers before a page or a plan asks, on another
+        // thread so the window does not wait. Clones share what it finds.
+        let managers = host.clone();
+        std::thread::spawn(move || {
+            managers.managers();
         });
         let index = registry::load(&paths);
         let receipts = receipts::load_all(&paths);

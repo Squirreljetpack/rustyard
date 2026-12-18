@@ -1,14 +1,18 @@
 //! Deciding how to install an application on this machine.
 
 use super::*;
+use std::sync::{Arc, OnceLock};
 
 /// What Rustyard knows about the machine it runs on.
 #[derive(Debug, Clone)]
 pub struct Host {
     pub platform: Platform,
-    pub managers: Vec<Manager>,
     pub dpkg: bool,
     pub rpm: bool,
+    /// Looked up on first use: searching PATH for every manager costs tens of
+    /// milliseconds, and most commands only need the platform. Clones share
+    /// the answer.
+    managers: Arc<OnceLock<Vec<Manager>>>,
 }
 
 impl Host {
@@ -18,15 +22,30 @@ impl Host {
         let dpkg = linux && which("dpkg").is_some();
         Some(Host {
             platform,
-            managers: Manager::detect(platform.os),
             dpkg,
             rpm: linux && !dpkg && which("rpm").is_some(),
+            managers: Arc::default(),
         })
+    }
+
+    /// A host with these package managers and nothing else to look up.
+    pub fn with_managers(platform: Platform, managers: Vec<Manager>) -> Host {
+        Host {
+            platform,
+            dpkg: false,
+            rpm: false,
+            managers: Arc::new(OnceLock::from(managers)),
+        }
+    }
+
+    /// The package managers on this computer, all of them.
+    pub fn managers(&self) -> &[Manager] {
+        self.managers.get_or_init(|| Manager::detect(self.platform.os))
     }
 
     /// Whether the program behind a manager is on this computer.
     pub fn has(&self, manager: Manager) -> bool {
-        self.managers.iter().any(|m| m.same_tool(manager))
+        self.managers().iter().any(|m| m.same_tool(manager))
     }
 }
 
@@ -272,7 +291,12 @@ fn wrong_system(app: &App, host: &Host, m: Manager) -> bool {
 fn chosen_plan(app: &App, host: &Host, choice: Manager, offers: Offers) -> std::result::Result<Plan, String> {
     let label = choice.label();
     let name = &app.manifest.name;
-    let here: Vec<Manager> = host.managers.iter().copied().filter(|m| m.same_tool(choice)).collect();
+    let here: Vec<Manager> = host
+        .managers()
+        .iter()
+        .copied()
+        .filter(|m| m.same_tool(choice))
+        .collect();
     if here.is_empty() {
         return Err(format!("{label} is not on this computer."));
     }
@@ -297,7 +321,7 @@ fn chosen_plan(app: &App, host: &Host, choice: Manager, offers: Offers) -> std::
 
 fn package_plan(app: &App, host: &Host, offers: Offers) -> Option<Plan> {
     for &m in Manager::preference(host.platform.os) {
-        if !host.managers.contains(&m) || wrong_system(app, host, m) {
+        if !host.managers().contains(&m) || wrong_system(app, host, m) {
             continue;
         }
         // Only ids from the registry: the crate with the name in the project's
@@ -358,7 +382,7 @@ pub fn plan_for(
         return plan(app, host, config, blocked);
     };
     if let Method::Package { manager, package: pkg } = &r.method {
-        if !host.managers.contains(manager) {
+        if !host.managers().contains(manager) {
             bail!(
                 "{} was installed with {}, which is not available on this computer.",
                 r.name,
@@ -414,10 +438,16 @@ fn default_plan(app: &App, host: &Host, config: &Config, offers: Offers) -> Resu
     let os = host.platform.os;
     let mut notes = Vec::new();
 
-    if let Some(ov) = app.manifest.install.get(&os) {
-        match ov.source().map_err(Error::new)? {
+    let ov = app.manifest.install.get(&os);
+    let filter = match ov {
+        None => Filter {
+            allow_deb: host.dpkg,
+            allow_rpm: host.rpm,
+            ..Filter::default()
+        },
+        Some(ov) => match ov.source().map_err(Error::new)? {
             Source::Package(m) => {
-                if !host.managers.contains(&m) {
+                if !host.managers().contains(&m) {
                     bail!(
                         "On {} {} is installed with {}, which is not available on this computer.",
                         os.label(),
@@ -448,48 +478,17 @@ fn default_plan(app: &App, host: &Host, config: &Config, offers: Offers) -> Resu
                 let v = app.meta.latest_version.clone().unwrap_or_else(|| "latest".into());
                 return Ok(finish(app, v, action, verification, notes));
             }
-            Source::Release(format) => {
-                let (version, assets) = release_data(app)?;
-                let filter = Filter {
-                    pattern: ov.asset_pattern.as_deref(),
-                    arches: &ov.arches,
-                    format,
-                    allow_deb: host.dpkg,
-                    allow_rpm: host.rpm,
-                };
-                return match assets::resolve(&assets, host.platform, filter) {
-                    Resolution::Selected {
-                        asset,
-                        format,
-                        emulated,
-                    } => {
-                        if emulated {
-                            notes.push(format!(
-                                "No native {} build is published; this one runs under emulation.",
-                                host.platform
-                            ));
-                        }
-                        let (action, verification) = download_action(&assets, asset, format, &mut notes);
-                        Ok(finish(app, version, action, verification, notes))
-                    }
-                    Resolution::Ambiguous(c) => bail!(
-                        "The registry entry for {} matches {} files for {}; it needs a more specific asset_pattern.",
-                        app.manifest.name,
-                        c.len(),
-                        host.platform
-                    ),
-                    Resolution::NoMatch(why) => bail!("{} cannot be installed here: {why}.", app.manifest.name),
-                };
-            }
-        }
-    }
+            Source::Release(format) => Filter {
+                pattern: ov.asset_pattern.as_deref(),
+                arches: &ov.arches,
+                format,
+                allow_deb: host.dpkg,
+                allow_rpm: host.rpm,
+            },
+        },
+    };
 
     let (version, assets) = release_data(app)?;
-    let filter = Filter {
-        allow_deb: host.dpkg,
-        allow_rpm: host.rpm,
-        ..Filter::default()
-    };
     let failure = match assets::resolve(&assets, host.platform, filter) {
         Resolution::Selected {
             asset,
@@ -505,11 +504,20 @@ fn default_plan(app: &App, host: &Host, config: &Config, offers: Offers) -> Resu
             let (action, verification) = download_action(&assets, asset, format, &mut notes);
             return Ok(finish(app, version, action, verification, notes));
         }
+        // The registry's own pattern is wrong; a maintainer has to fix it.
+        Resolution::Ambiguous(c) if ov.is_some() => bail!(
+            "The registry entry for {} matches {} files for {}; it needs a more specific asset_pattern.",
+            app.manifest.name,
+            c.len(),
+            host.platform
+        ),
         Resolution::Ambiguous(c) => format!(
             "its latest release has {} files that could fit {} and Rustyard will not guess between them",
             c.len(),
             host.platform
         ),
+        // A release without this system's file, with or without a pattern from
+        // the registry: a package manager may still have the app.
         Resolution::NoMatch(why) => why,
     };
     if config.use_package_managers

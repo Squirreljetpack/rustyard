@@ -33,7 +33,7 @@ registry/apps/*.toml ──(GitHub Actions, daily)──▶ index.json ──(on
 | DMG / `.app` (macOS) | Copies the app to `~/Applications` | Automatic | Automatic |
 | MSI, setup `.exe`, PKG, DEB, RPM | Verifies the download and opens the system installer | Re-runs the installer | Assisted: you remove it in system settings, which Rustyard opens on Windows |
 | WinGet, Scoop, Homebrew, Flatpak, APT, DNF, pacman | Runs the package manager (only if already installed) | Rustyard asks the same package manager to update it | Automatic |
-| cargo-binstall, Cargo | Last resort when no prebuilt download fits; Cargo compiles from source | By re-install | Automatic |
+| cargo-binstall, Cargo | Last resort when no prebuilt download fits, and only on systems the app is made for. cargo-binstall only fetches prebuilt files; Cargo compiles from source, and the plan says so | By re-install | Automatic |
 
 Rustyard never installs a package manager, and never asks you to.
 

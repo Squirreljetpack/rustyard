@@ -35,7 +35,7 @@ impl Rustyard {
             Element::from(r)
         };
         // Homebrew formulae and casks are two managers with one name.
-        let mut labels: Vec<&str> = self.host.managers.iter().map(|m| m.label()).collect();
+        let mut labels: Vec<&str> = self.host.managers().iter().map(|m| m.label()).collect();
         labels.dedup();
         let managers = if labels.is_empty() {
             "none".to_string()
@@ -78,7 +78,7 @@ impl Rustyard {
         let choice = self.config.install_with;
         // A chosen manager stays visible when it has gone.
         let missing = choice.filter(|m| !self.host.has(*m));
-        let mut tools = Manager::tools(&self.host.managers);
+        let mut tools = Manager::tools(self.host.managers());
         tools.extend(missing);
         let way = |label: &'static str, to: Option<Manager>| {
             let chosen = match (choice, to) {

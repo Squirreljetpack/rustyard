@@ -161,15 +161,7 @@ fn plans_from_index_without_network() {
             digest: None,
         },
     ];
-    let host = Host {
-        platform: Platform {
-            os: Os::Linux,
-            arch: Arch::X86_64,
-        },
-        managers: vec![],
-        dpkg: false,
-        rpm: false,
-    };
+    let host = host(Os::Linux, &[]);
     let p = plan(&a, &host, &Config::default(), &[]).unwrap();
     assert_eq!(p.version, "v1.2.0");
     // Pulled releases are refused, by version, by digest or as a whole app.
@@ -187,22 +179,17 @@ fn plans_from_index_without_network() {
     assert!(plan(&a, &host, &Config::default(), &[block(&["1.1.0"], &[&"d".repeat(64)])]).is_ok());
     assert_eq!(p.verification, Verification::GithubDigest);
     assert!(p.is_automatic());
-    let mac = Host {
-        platform: Platform {
-            os: Os::Macos,
-            arch: Arch::Aarch64,
-        },
-        ..host.clone()
+    let mac_arm = Platform {
+        os: Os::Macos,
+        arch: Arch::Aarch64,
     };
+    let mac = Host::with_managers(mac_arm, vec![]);
     assert!(plan(&a, &mac, &Config::default(), &[]).is_err());
     // With Cargo available and a crate in the registry, building from source is
     // the fallback. The name in Cargo.toml alone is not enough: that crate can
     // be someone else's.
     a.meta.crate_name = Some("tool".into());
-    let mac_cargo = Host {
-        managers: vec![Manager::Cargo, Manager::CargoBinstall],
-        ..mac
-    };
+    let mac_cargo = Host::with_managers(mac_arm, vec![Manager::Cargo, Manager::CargoBinstall]);
     assert!(plan(&a, &mac_cargo, &Config::default(), &[]).is_err());
     let with_cargo = Config {
         install_with: Some(Manager::Cargo),
@@ -210,24 +197,7 @@ fn plans_from_index_without_network() {
     };
     assert!(plan(&a, &mac_cargo, &with_cargo, &[]).is_err());
     a.manifest.packages.insert("cargo".into(), "tool".into());
-    // A release-only route in the registry stays release-only.
-    let mut release_only = a.clone();
-    release_only.manifest.install.insert(
-        Os::Macos,
-        crate::manifest::InstallOverride {
-            kind: "github-release".into(),
-            url: None,
-            asset_pattern: None,
-            arches: Vec::new(),
-            sha256: None,
-            package: None,
-        },
-    );
-    assert!(plan(&release_only, &mac_cargo, &Config::default(), &[]).is_err());
-    let mac_cargo = Host {
-        managers: vec![Manager::Cargo],
-        ..mac_cargo
-    };
+    let mac_cargo = Host::with_managers(mac_arm, vec![Manager::Cargo]);
     let p = plan(&a, &mac_cargo, &Config::default(), &[]).unwrap();
     assert!(matches!(
         p.action,
@@ -250,12 +220,7 @@ fn a_missing_check_stops_the_installation() {
 fn someone_elses_program_is_never_removed_or_overwritten() {
     let dir = crate::archive::tests::temp_dir("ours");
     let paths = Paths::under(dir.clone());
-    let host = Host {
-        platform: Platform::current().unwrap(),
-        managers: Vec::new(),
-        dpkg: false,
-        rpm: false,
-    };
+    let host = Host::with_managers(Platform::current().unwrap(), Vec::new());
     let name = format!("tool{}", host.platform.exe_suffix());
     let app = app(&["tool"]);
     let install = |data: &str| {
@@ -403,15 +368,11 @@ fn updates_compare_versions() {
 fn package_installs_update_through_their_manager() {
     let mut a = app(&[]);
     a.meta.latest_version = Some("v2.0.0".into());
-    let host = Host {
-        platform: Platform {
-            os: Os::Macos,
-            arch: Arch::Aarch64,
-        },
-        managers: vec![Manager::Homebrew],
-        dpkg: false,
-        rpm: false,
+    let mac_arm = Platform {
+        os: Os::Macos,
+        arch: Arch::Aarch64,
     };
+    let host = Host::with_managers(mac_arm, vec![Manager::Homebrew]);
     let r = Receipt {
         id: "tool".into(),
         name: "Tool".into(),
@@ -478,10 +439,7 @@ fn package_installs_update_through_their_manager() {
     assert!(updates(&index, std::slice::from_ref(&old)).len() == 1, "still offered");
 
     // Without the manager it does not fall back to a second copy.
-    let gone = Host {
-        managers: vec![],
-        ..host
-    };
+    let gone = Host::with_managers(mac_arm, vec![]);
     let err = plan_for(&a, &gone, &Config::default(), Some(&r), &[]).unwrap_err();
     assert!(err.0.contains("not available on this computer"), "{err}");
 
@@ -514,12 +472,7 @@ fn packaged(binaries: &[&str]) -> App {
 }
 
 fn host(os: Os, managers: &[Manager]) -> Host {
-    Host {
-        platform: Platform { os, arch: Arch::X86_64 },
-        managers: managers.to_vec(),
-        dpkg: false,
-        rpm: false,
-    }
+    Host::with_managers(Platform { os, arch: Arch::X86_64 }, managers.to_vec())
 }
 
 fn with(choice: Manager) -> Config {
@@ -644,6 +597,63 @@ fn falls_back_and_says_so() {
         e.contains("no Scoop package") && e.contains("cannot be installed"),
         "{e}"
     );
+}
+
+/// `[install.macos]` with a release pattern.
+fn release_route(a: &mut App, pattern: &str) {
+    let text = format!("type = \"github-release\"\nasset_pattern = \"{pattern}\"");
+    a.manifest.install.insert(Os::Macos, toml::from_str(&text).unwrap());
+}
+
+#[test]
+fn a_release_route_without_a_file_falls_back_like_any_other() {
+    let mut a = packaged(&[]);
+    a.manifest.packages.insert("cargo".into(), "tool".into());
+    release_route(&mut a, "tool-*-apple-darwin.tar.gz");
+    let mac = host(Os::Macos, &[Manager::CargoBinstall, Manager::Cargo]);
+    let p = plan_with(&a, &mac, &Config::default(), ALL).unwrap();
+    assert_eq!(via(&p), Some((Manager::CargoBinstall, "tool", false)));
+    assert_eq!(p.notes, ["No direct download fits this computer."]);
+    // Only where package managers are allowed.
+    let never = Config {
+        use_package_managers: false,
+        ..Config::default()
+    };
+    let e = plan_with(&a, &mac, &never, ALL).unwrap_err().0;
+    assert!(e.contains("cannot be installed automatically"), "{e}");
+    // A pattern that matches more than one file is the registry's mistake,
+    // and stays an error.
+    for name in ["tool-macos-cli.tar.gz", "tool-macos-gui.tar.gz"] {
+        a.meta.assets.push(Asset {
+            name: name.into(),
+            url: format!("https://github.com/a/tool/releases/download/v2.0.0/{name}"),
+            size: 10,
+            digest: None,
+        });
+    }
+    release_route(&mut a, "tool-macos-*");
+    let e = plan_with(&a, &mac, &Config::default(), ALL).unwrap_err().0;
+    assert!(e.contains("needs a more specific asset_pattern"), "{e}");
+}
+
+#[test]
+fn crates_are_not_offered_for_other_systems() {
+    let mut a = packaged(&[]);
+    a.manifest.packages.insert("cargo".into(), "tool".into());
+    a.meta.platforms = vec![Os::Linux];
+    let cargo = [Manager::CargoBinstall, Manager::Cargo];
+    for os in [Os::Windows, Os::Macos] {
+        let h = host(os, &cargo);
+        assert!(plan_with(&a, &h, &Config::default(), ALL).is_err(), "{os:?}");
+        for m in cargo {
+            let p = plan_with(&a, &h, &with(m), ALL);
+            assert!(p.is_err(), "{os:?} {m:?}: {p:?}");
+        }
+    }
+    // Where the index has no platforms, a crate the registry names is enough.
+    a.meta.platforms.clear();
+    let p = plan_with(&a, &host(Os::Macos, &cargo), &Config::default(), ALL).unwrap();
+    assert_eq!(via(&p), Some((Manager::CargoBinstall, "tool", false)));
 }
 
 #[test]

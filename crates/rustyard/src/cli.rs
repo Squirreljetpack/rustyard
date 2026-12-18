@@ -482,7 +482,7 @@ pub fn run(cmd: Command) -> Result<()> {
                 "Apps are installed with: {}",
                 ctx.config.install_with.map_or("direct download", Manager::label)
             );
-            let keys: Vec<&str> = Manager::tools(&ctx.host.managers).iter().map(|m| m.key()).collect();
+            let keys: Vec<&str> = Manager::tools(ctx.host.managers()).iter().map(|m| m.key()).collect();
             println!(
                 "You can choose: direct{}",
                 keys.iter().map(|k| format!(", {k}")).collect::<String>()
