@@ -48,7 +48,11 @@ impl Rustyard {
                 }
                 (results, path, renamed)
             },
-            |(results, path, renamed)| Message::Done(results, path, renamed),
+            |(installs, path_change, old_names)| Message::Done {
+                installs,
+                path_change,
+                old_names,
+            },
         )
     }
 
@@ -98,8 +102,7 @@ impl Rustyard {
         )
     }
 
-    /// Everything the user lets update on its own.
-    pub(super) fn auto_updates(&mut self) -> Task<Message> {
+    pub(super) fn auto_update_all(&mut self) -> Task<Message> {
         let own = if self.config.auto_update.contains(self_update::ID) && self.own_managed().is_none() {
             self.update_self()
         } else {
@@ -175,7 +178,7 @@ impl Rustyard {
                     self.notify(format!("Could not save settings: {e}"), true);
                 }
                 if on {
-                    return self.auto_updates();
+                    return self.auto_update_all();
                 }
             }
             Message::AutoPlans(plans) => {
@@ -363,10 +366,14 @@ impl Rustyard {
                 }
                 None => {}
             },
-            Message::Done(results, path, renamed) => {
+            Message::Done {
+                installs,
+                path_change,
+                old_names,
+            } => {
                 let mut lines = Vec::new();
                 let mut failed = false;
-                for (id, r) in results {
+                for (id, r) in installs {
                     self.busy.remove(&id);
                     self.plans.remove(&id);
                     match r {
@@ -405,7 +412,7 @@ impl Rustyard {
                         }
                     }
                 }
-                match path {
+                match path_change {
                     Some(Ok(_)) => lines.push("Terminal programs are now on your PATH.".into()),
                     Some(Err(e)) => {
                         failed = true;
@@ -413,7 +420,7 @@ impl Rustyard {
                     }
                     None => {}
                 }
-                for r in renamed {
+                for r in old_names {
                     failed |= r.is_err();
                     lines.push(r.unwrap_or_else(|e| e));
                 }
@@ -472,13 +479,13 @@ impl Rustyard {
                         self.sync_status = "updated".into();
                         self.auto_updated = true;
                         let open = self.detail.clone().map_or_else(Task::none, |id| self.plan(id));
-                        return Task::batch([self.load_icons(), self.auto_updates(), open]);
+                        return Task::batch([self.load_icons(), self.auto_update_all(), open]);
                     }
                     Ok(None) => {
                         self.sync_status = "up to date".into();
                         if !self.auto_updated {
                             self.auto_updated = true;
-                            return self.auto_updates();
+                            return self.auto_update_all();
                         }
                     }
                     Err(_) => self.sync_status = "offline, using cached".into(),

@@ -92,22 +92,21 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
             sudo apt-get install -y desktop-file-utils
-            bash scripts/e2e.sh "$PWD/target/release/rustyard"
+            cargo xtask e2e target/release/rustyard
           else
-            bash scripts/e2e.sh "$PWD/target/debug/rustyard"
+            cargo xtask e2e target/debug/rustyard
           fi
       - name: Install, update and remove real applications (Windows)
         if: runner.os == 'Windows'
-        shell: bash
         env:
           RUSTYARD_HOME: ${{ runner.temp }}\rustyard
-        run: bash scripts/e2e.sh "$PWD/target/debug/rustyard.exe"
+        run: cargo xtask e2e target/debug/rustyard.exe
       - name: Linux packages install and run
         if: runner.os == 'Linux'
         run: |
           target=$(rustc -vV | sed -n 's/^host: //p')
           version=$(target/release/rustyard --version | cut -d' ' -f2)
-          packaging/linux/packages.sh "v$version" "$target" target/release/rustyard "$RUNNER_TEMP/packages"
+          cargo xtask packages "v$version" "$target" target/release/rustyard "$RUNNER_TEMP/packages"
           sudo apt-get install -y "$RUNNER_TEMP"/packages/rustyard_*.deb
           test "$(/usr/bin/rustyard --version)" = "rustyard $version"
           desktop-file-validate /usr/share/applications/io.github.rustyardorg.rustyard.desktop

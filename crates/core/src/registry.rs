@@ -114,6 +114,18 @@ pub struct Meta {
     /// as replacements. Derived from GitHub, never set in a manifest.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub partial_rust: bool,
+    /// When GitHub created the repository (RFC 3339).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    /// The repository is not established (`policy::established`): few
+    /// people use it yet, so a bad release is less likely to be noticed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub new_project: bool,
+    /// SHA-256 (hex) of offered files that GitHub has a build attestation
+    /// for: built by GitHub Actions in the application's repository.
+    /// Looked up for new projects only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attested: Vec<String>,
 }
 
 pub const MIN_RUST_PERCENT: u8 = 30;
@@ -199,6 +211,48 @@ impl App {
     pub fn partial_rust(&self) -> bool {
         self.meta.partial_rust
     }
+    pub fn new_project(&self) -> bool {
+        self.meta.new_project
+    }
+    pub fn new_project_note(&self) -> Option<String> {
+        self.new_project().then(|| {
+            format!(
+                "New project: {}{}. Rustyard reviewed it when it was listed, but does not check each release, \
+                 and few people use it yet, so a bad release is less likely to be noticed.",
+                stars(self.meta.stars),
+                self.meta
+                    .created_at
+                    .as_deref()
+                    .and_then(month_year)
+                    .map(|m| format!(", on GitHub since {m}"))
+                    .unwrap_or_default()
+            )
+        })
+    }
+    /// What to tell someone about to install a new project's file
+    /// (`sha256`, when it is known). Empty for other apps.
+    pub fn new_project_warning(&self, sha256: Option<&str>) -> Vec<String> {
+        let Some(note) = self.new_project_note() else {
+            return Vec::new();
+        };
+        let mut lines = vec![note];
+        let source = self.manifest.github().map(|(owner, repo)| format!("{owner}/{repo}"));
+        if let Some(source) = &source {
+            lines.push(format!(
+                "Published by {} on GitHub: {}",
+                source, self.manifest.repository
+            ));
+        }
+        if let Some(sha) = sha256 {
+            let attested = self.meta.attested.iter().any(|a| a.eq_ignore_ascii_case(sha));
+            lines.push(match (attested, &source) {
+                (true, Some(source)) => format!("GitHub confirms this file was built by GitHub Actions in {source}."),
+                _ => "GitHub has no build record for this file, so it may have been built on the publisher's own computer."
+                    .to_string(),
+            });
+        }
+        lines
+    }
     pub fn partial_rust_note(&self) -> Option<String> {
         self.partial_rust().then(|| {
             format!(
@@ -207,6 +261,31 @@ impl App {
             )
         })
     }
+}
+
+fn stars(n: u64) -> String {
+    if n == 1 { "1 star".into() } else { format!("{n} stars") }
+}
+
+/// "November 2026" for an RFC 3339 timestamp.
+fn month_year(rfc3339: &str) -> Option<String> {
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    let year = rfc3339.get(0..4)?;
+    let month: usize = rfc3339.get(5..7)?.parse().ok()?;
+    Some(format!("{} {year}", MONTHS.get(month.checked_sub(1)?)?))
 }
 
 fn normalized(s: &str) -> impl Iterator<Item = char> {
@@ -404,6 +483,47 @@ fn gunzip(bytes: &[u8], max: u64) -> Result<std::borrow::Cow<'_, [u8]>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn new_project() -> App {
+        let mut app = Index::parse(bundled().as_bytes()).unwrap().apps.remove(0);
+        app.manifest.repository = "https://github.com/someone/tool".into();
+        app.meta.new_project = true;
+        app.meta.stars = 1;
+        app.meta.created_at = Some("2026-02-11T08:00:00Z".into());
+        app
+    }
+
+    #[test]
+    fn a_new_project_says_what_is_known_about_its_file() {
+        let sha = "ab".repeat(32);
+        let mut app = new_project();
+        let warning = app.new_project_warning(Some(&sha));
+        assert!(
+            warning[0].starts_with("New project: 1 star, on GitHub since February 2026."),
+            "{warning:?}"
+        );
+        assert_eq!(
+            warning[1],
+            "Published by someone/tool on GitHub: https://github.com/someone/tool"
+        );
+        assert!(warning[2].starts_with("GitHub has no build record"), "{warning:?}");
+
+        app.meta.attested = vec![sha.clone()];
+        let warning = app.new_project_warning(Some(&sha));
+        assert_eq!(
+            warning[2],
+            "GitHub confirms this file was built by GitHub Actions in someone/tool."
+        );
+        assert_eq!(app.new_project_warning(None).len(), 2);
+    }
+
+    #[test]
+    fn established_projects_have_no_warning() {
+        let mut app = new_project();
+        app.meta.new_project = false;
+        assert!(app.new_project_note().is_none());
+        assert!(app.new_project_warning(Some(&"ab".repeat(32))).is_empty());
+    }
 
     #[test]
     fn bundled_index_is_valid() {

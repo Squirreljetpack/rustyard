@@ -16,6 +16,10 @@
 //!       `previous.json`: one whose repository was re-created or changed owner,
 //!       or whose release files were replaced, stays at its previous entry.
 //!       Those holds and other warnings go to `alerts.md` next to `out.json`.
+//!       Applications that are not established (see `policy::established`)
+//!       are marked as new projects, and the file each platform installs is
+//!       checked for a GitHub build attestation; files seen before keep the
+//!       answer they had.
 //!
 //!   rustyard-registry check <registry-dir> [<id>...]
 //!       Everything `validate` does, plus the online checks of `build` for the
@@ -28,8 +32,9 @@ use rustyard_core::assets::{self, Filter, Resolution};
 use rustyard_core::manifest::{Kind, Manifest, Source};
 use rustyard_core::pkgmgr::Manager;
 use rustyard_core::platform::{Os, Platform};
-use rustyard_core::policy::{COOLDOWN_DAYS, Policy, now_secs, rfc3339};
+use rustyard_core::policy::{COOLDOWN_DAYS, Policy, established, now_secs, rfc3339};
 use rustyard_core::registry::{self, App, Incumbent, Index, Meta, RustShare, SCHEMA, normalize};
+use rustyard_core::virustotal;
 use rustyard_core::{github, net, self_update, version};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -228,9 +233,13 @@ fn enrich(m: Manifest, rules: &Rules) -> Result<Option<Resolved>, String> {
             .filter(|c| on_crates_io(c, owner, repo)),
     };
 
+    let settled = established(info.stargazers_count, info.created_at.as_deref(), now_secs());
+    if settled {
+        report.push("established: no cooldown".into());
+    }
     let latest = github::latest_release(owner, repo).map_err(at)?;
     let recent = || github::recent_releases(owner, repo).map_err(at);
-    let picked = pick_release(&m.id, latest, recent, rules, &mut report)?;
+    let picked = pick_release(&m.id, latest, recent, rules, !settled, &mut report)?;
     if picked.all_blocked {
         println!("{}: left out: every recent release is blocked", m.id);
         return Ok(None);
@@ -284,6 +293,9 @@ fn enrich(m: Manifest, rules: &Rules) -> Result<Option<Resolved>, String> {
             partial_rust: share == RustShare::Partial,
             repo_id: (info.id != 0).then_some(info.id),
             owner_id: Some(info.owner.id),
+            created_at: info.created_at,
+            new_project: !settled,
+            attested: Vec::new(),
         },
         manifest: m,
     };
@@ -438,13 +450,15 @@ struct Picked {
 /// The release to offer: `latest`, unless it is blocked or still in its
 /// cooldown (and not allowed early). Then the newest recent release that is
 /// neither. A project with no such release keeps its newest unblocked one,
-/// marked `young`, so a new application still installs.
+/// marked `young`, so a new application still installs. Without `cooldown`
+/// (an established repository) no release is too young.
 /// `recent` is called only when `latest` does not qualify.
 fn pick_release(
     id: &str,
     latest: Option<github::Release>,
     recent: impl FnOnce() -> Result<Vec<github::Release>, String>,
     rules: &Rules,
+    cooldown: bool,
     report: &mut Vec<String>,
 ) -> Result<Picked, String> {
     let Some(latest) = latest else {
@@ -452,7 +466,9 @@ fn pick_release(
     };
     let blocked = |r: &github::Release| rules.policy.blocks_version(id, &r.tag_name).is_some();
     let young = |r: &github::Release| {
-        !rules.policy.allows(id, &r.tag_name) && r.published_at.as_deref().is_some_and(|p| p > rules.cutoff.as_str())
+        cooldown
+            && !rules.policy.allows(id, &r.tag_name)
+            && r.published_at.as_deref().is_some_and(|p| p > rules.cutoff.as_str())
     };
     if !blocked(&latest) && !young(&latest) {
         return Ok(Picked {
@@ -757,6 +773,9 @@ fn build(dir: &Path, out: &Path, previous: Option<&Path>, full: bool) -> Result<
     if let Some(a) = apps.iter().find(|a| release_blocked(a, &policy)) {
         return Err(vec![format!("{}: the index would offer a blocked release", a.id())]);
     }
+    check_attestations(&mut apps, &before, &mut |owner, repo, sha| {
+        github::attested(owner, repo, sha).map_err(|e| e.to_string())
+    });
     let rustyard = github::latest_release(self_update::OWNER, self_update::REPO)
         .map_err(|e| vec![format!("Rustyard's own release: {e}")])?
         .map(|r| self_update::Release {
@@ -792,6 +811,88 @@ fn build(dir: &Path, out: &Path, previous: Option<&Path>, full: bool) -> Result<
         );
     }
     Ok(())
+}
+
+/// The filter `files` and clients use for `os`; `None` when the platform
+/// installs from a package manager or a fixed URL.
+fn release_filter(m: &Manifest, os: Os, allow_deb: bool, allow_rpm: bool) -> Option<Filter<'_>> {
+    let o = m.install.get(&os);
+    let format = match o.map(|o| o.source()) {
+        Some(Ok(Source::Package(_) | Source::Url(_))) => return None,
+        Some(Ok(Source::Release(format))) => format,
+        _ => None,
+    };
+    Some(Filter {
+        pattern: o.and_then(|o| o.asset_pattern.as_deref()),
+        arches: o.map_or(&[], |o| o.arches.as_slice()),
+        format,
+        allow_deb,
+        allow_rpm,
+    })
+}
+
+/// The release files a client may install: the one each platform picks,
+/// with and without dpkg and rpm on the system.
+fn offered_files(m: &Manifest, assets: &[assets::Asset]) -> Vec<assets::Asset> {
+    let mut offered: Vec<assets::Asset> = Vec::new();
+    for target in Platform::TARGETS {
+        for (deb, rpm) in [(false, false), (true, false), (false, true), (true, true)] {
+            let Some(filter) = release_filter(m, target.os, deb, rpm) else {
+                continue;
+            };
+            if let Resolution::Selected { asset, .. } = assets::resolve(assets, target, filter)
+                && !offered.contains(asset)
+            {
+                offered.push(asset.clone());
+            }
+        }
+    }
+    offered
+}
+
+/// Record which offered files of each new project GitHub has a build
+/// attestation for. A file the previous index (`before`) has an answer for
+/// keeps it, so only new files cost a request.
+fn check_attestations(
+    apps: &mut [App],
+    before: &BTreeMap<String, App>,
+    lookup: &mut dyn FnMut(&str, &str, &str) -> Result<bool, String>,
+) {
+    let seen = |a: &App| -> Vec<(String, bool)> {
+        offered_files(&a.manifest, &a.meta.assets)
+            .iter()
+            .filter_map(|f| f.digest.as_deref().and_then(virustotal::sha256_of))
+            .map(|sha| {
+                let sha = sha.to_ascii_lowercase();
+                let yes = a.meta.attested.contains(&sha);
+                (sha, yes)
+            })
+            .collect()
+    };
+    let known: BTreeMap<String, bool> = before.values().filter(|a| a.new_project()).flat_map(seen).collect();
+    for app in apps.iter_mut() {
+        if !app.new_project() {
+            app.meta.attested.clear();
+            continue;
+        }
+        let Some((owner, repo)) = app.manifest.github().map(|(o, r)| (o.to_string(), r.to_string())) else {
+            continue;
+        };
+        let mut attested = Vec::new();
+        for (sha, _) in seen(app) {
+            let yes = match known.get(&sha) {
+                Some(&yes) => yes,
+                None => lookup(&owner, &repo, &sha).unwrap_or_else(|e| {
+                    println!("{}: build attestation: {e}", app.id());
+                    false
+                }),
+            };
+            if yes && !attested.contains(&sha) {
+                attested.push(sha);
+            }
+        }
+        app.meta.attested = attested;
+    }
 }
 
 /// Fetch and check every application, printing what each installs per platform.
@@ -1028,6 +1129,7 @@ mod tests {
                 Ok(recent)
             },
             &rules,
+            true,
             &mut Vec::new(),
         )
         .unwrap();
@@ -1216,6 +1318,93 @@ mod tests {
         );
         assert!(apps.is_empty());
         assert!(alerts.markdown().contains("Left out"));
+    }
+
+    #[test]
+    fn an_established_repository_skips_the_cooldown() {
+        let policy = Policy::default();
+        let rules = Rules {
+            policy: &policy,
+            cutoff: CUTOFF.into(),
+        };
+        let picked = pick_release(
+            "tool",
+            Some(release("v2", NEW)),
+            || panic!("no older release is needed"),
+            &rules,
+            false,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(picked.release.unwrap().tag_name, "v2");
+        assert!(!picked.young);
+    }
+
+    const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    fn new_project(files: &[&str]) -> App {
+        let digest = format!("sha256:{SHA}");
+        let files: Vec<(&str, &str)> = files.iter().map(|n| (*n, digest.as_str())).collect();
+        let mut a = app("v1", None, None, &files);
+        a.meta.new_project = true;
+        a
+    }
+
+    fn offered(names: &[&str]) -> Vec<String> {
+        let a = new_project(names);
+        let mut offered: Vec<String> = offered_files(&a.manifest, &a.meta.assets)
+            .into_iter()
+            .map(|f| f.name)
+            .collect();
+        offered.sort();
+        offered
+    }
+
+    #[test]
+    fn only_files_a_platform_installs_are_offered() {
+        let names = [
+            TAR,
+            "tool_0.1.0_amd64.deb",
+            "tool-0.1.0-1.x86_64.rpm",
+            "tool-x86_64-pc-windows-msvc.zip",
+            "tool-x86_64-pc-windows-msvc.zip.sha256",
+            "tool-x86_64-unknown-freebsd.tar.gz",
+        ];
+        assert_eq!(offered(&names), ["tool-x86_64-pc-windows-msvc.zip", TAR]);
+        assert_eq!(
+            offered(&names[1..3]),
+            ["tool-0.1.0-1.x86_64.rpm", "tool_0.1.0_amd64.deb"]
+        );
+    }
+
+    fn attest(apps: &mut [App], before: &BTreeMap<String, App>, answer: bool) -> u32 {
+        let mut asked = 0;
+        check_attestations(apps, before, &mut |owner, repo, sha| {
+            assert_eq!((owner, repo, sha), ("a", "tool", SHA));
+            asked += 1;
+            Ok(answer)
+        });
+        asked
+    }
+
+    #[test]
+    fn new_projects_record_attested_files_and_reuse_the_answer() {
+        let mut apps = [new_project(&[TAR])];
+        assert_eq!(attest(&mut apps, &BTreeMap::new(), true), 1);
+        assert_eq!(apps[0].meta.attested, [SHA]);
+
+        let before = BTreeMap::from([("tool".to_string(), apps[0].clone())]);
+        let mut again = [new_project(&[TAR])];
+        assert_eq!(attest(&mut again, &before, false), 0);
+        assert_eq!(again[0].meta.attested, [SHA]);
+    }
+
+    #[test]
+    fn established_projects_are_not_looked_up() {
+        let mut apps = [new_project(&[TAR])];
+        apps[0].meta.new_project = false;
+        apps[0].meta.attested = vec![SHA.into()];
+        assert_eq!(attest(&mut apps, &BTreeMap::new(), true), 0);
+        assert!(apps[0].meta.attested.is_empty());
     }
 
     #[test]

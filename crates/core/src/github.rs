@@ -4,14 +4,13 @@
 //! has no release data. `GITHUB_TOKEN` / `GH_TOKEN` raise the rate limit
 //! but are never required.
 
-// Without `net`, the request helpers and their imports go unused.
-#![cfg_attr(not(feature = "net"), allow(unused))]
 use crate::assets::Asset;
-use crate::{Result, bail, net};
+use crate::{Result, net};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use std::collections::BTreeMap;
-use std::time::Duration;
+#[cfg(feature = "net")]
+use {crate::bail, std::time::Duration};
 
 const API: &str = "https://api.github.com";
 
@@ -70,6 +69,8 @@ pub struct Repo {
     #[serde(default)]
     pub pushed_at: Option<String>,
     #[serde(default)]
+    pub created_at: Option<String>,
+    #[serde(default)]
     pub language: Option<String>,
     pub default_branch: String,
     #[serde(default)]
@@ -93,6 +94,7 @@ pub struct License {
 }
 
 /// The token to send, and the variable it came from.
+#[cfg(feature = "net")]
 fn token() -> Option<(&'static str, String)> {
     ["GITHUB_TOKEN", "GH_TOKEN"]
         .into_iter()
@@ -101,6 +103,7 @@ fn token() -> Option<(&'static str, String)> {
 
 /// Which hourly limit ran out: the token's own, or the shared one for
 /// unauthenticated requests from this address.
+#[cfg(feature = "net")]
 fn rate_limit_message(token_var: Option<&str>) -> String {
     match token_var {
         Some(var) => format!("GitHub's rate limit for the token in {var} is used up; try again later"),
@@ -144,6 +147,19 @@ fn api<T: DeserializeOwned>(path: &str) -> Result<Option<T>> {
         bail!("GitHub API {path}: HTTP {status}");
     }
     Ok(Some(serde_json::from_slice(&resp.bytes()?)?))
+}
+
+#[derive(Deserialize)]
+struct Attestations {
+    #[serde(default)]
+    attestations: Vec<serde_json::Value>,
+}
+
+/// GitHub has a build attestation for the file with this SHA-256 (hex) in
+/// the repository: GitHub Actions built it there.
+pub fn attested(owner: &str, name: &str, sha256: &str) -> Result<bool> {
+    let found: Option<Attestations> = api(&format!("/repos/{owner}/{name}/attestations/sha256:{sha256}"))?;
+    Ok(found.is_some_and(|a| !a.attestations.is_empty()))
 }
 
 pub fn repo(owner: &str, name: &str) -> Result<Option<Repo>> {
@@ -219,6 +235,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "net")]
     fn the_rate_limit_message_names_the_limit_that_ran_out() {
         let with_token = rate_limit_message(Some("GITHUB_TOKEN"));
         assert!(with_token.contains("token in GITHUB_TOKEN"), "{with_token}");
