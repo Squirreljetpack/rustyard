@@ -884,6 +884,19 @@ fn about_page(index: &Index) -> String {
         );
     }
     body.push_str("</ul>\n");
+    let list = own_contributors();
+    let thanks = contributors(&list);
+    if !thanks.is_empty() {
+        let links: Vec<String> = thanks
+            .iter()
+            .map(|l| format!(r#"<a {TO_REPO} href="https://github.com/{l}">{l}</a>"#))
+            .collect();
+        let _ = writeln!(
+            body,
+            r#"<section class="block"><h2>Thank you</h2><p class="intro">To everyone who added an app or a fix: {}.</p></section>"#,
+            links.join(", ")
+        );
+    }
     let mut graph = vec![json!({
         "@type": "AboutPage",
         "url": format!("{SITE}/about/"),
@@ -911,6 +924,28 @@ fn about_page(index: &Index) -> String {
 /// The visitor's browser never asks GitHub.
 fn own_stars() -> Option<u64> {
     std::env::var("RUSTYARD_STARS").ok()?.trim().parse().ok()
+}
+
+/// GitHub logins of Rustyard's contributors, most commits first. The Site
+/// workflow saves them to the file `RUSTYARD_CONTRIBUTORS` names, one a line.
+fn own_contributors() -> String {
+    std::env::var_os("RUSTYARD_CONTRIBUTORS")
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .unwrap_or_default()
+}
+
+/// The people outside the team to thank: no team members, no bots, and only
+/// logins GitHub could have given, so each one is safe in a link.
+fn contributors(list: &str) -> Vec<&str> {
+    list.lines()
+        .map(str::trim)
+        .filter(|l| {
+            !l.is_empty()
+                && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                && !l.ends_with("-bot")
+                && !PEOPLE.iter().any(|p| p.login.eq_ignore_ascii_case(l))
+        })
+        .collect()
 }
 
 /// When each of Rustyard's stars was given, as Unix seconds, oldest first.
@@ -2339,6 +2374,12 @@ mod tests {
         }
         assert!(html.contains(r#"<section id="swaps" class="shelf">"#));
         assert!(html.contains(r#"href="/apps/zed/"><s class="partial">VS Code</s><strong>Zed</strong>"#));
+    }
+
+    #[test]
+    fn contributors_leave_out_the_team_and_bots() {
+        let list = "byggmesterPRO\nMSKRE\nsemantic-release-bot\ndependabot[bot]\nDamienDrash\n\nerkamyaman\n<script>\n";
+        assert_eq!(contributors(list), ["DamienDrash", "erkamyaman"]);
     }
 
     #[test]
