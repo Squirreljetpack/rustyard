@@ -1329,12 +1329,8 @@ mod tests {
             }
             for platform in Platform::TARGETS {
                 for (dpkg, rpm) in [(false, false), (true, false), (false, true), (true, true)] {
-                    let host = Host {
-                        platform,
-                        managers: Vec::new(),
-                        dpkg,
-                        rpm,
-                    };
+                    let mut host = Host::with_managers(platform, Vec::new());
+                    (host.dpkg, host.rpm) = (dpkg, rpm);
                     let run = |app| plan(app, &host, &config, &full.blocked).map_err(|e| e.to_string());
                     assert_eq!(run(after), run(before), "{id} on {platform}, dpkg {dpkg}, rpm {rpm}");
                 }

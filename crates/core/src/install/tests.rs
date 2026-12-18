@@ -754,12 +754,7 @@ fn swaps_in_files_that_are_open() {
 fn an_install_stopped_before_its_receipt_is_finished_next_time() {
     let dir = crate::archive::tests::temp_dir("stopped");
     let paths = Paths::under(dir.clone());
-    let host = Host {
-        platform: Platform::current().unwrap(),
-        managers: Vec::new(),
-        dpkg: false,
-        rpm: false,
-    };
+    let host = Host::with_managers(Platform::current().unwrap(), Vec::new());
     let name = format!("tool{}", host.platform.exe_suffix());
     let app = app(&["tool"]);
     // Placing without saving the receipt is what a crash in between leaves.
