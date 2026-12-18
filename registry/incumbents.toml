@@ -1355,6 +1355,18 @@ name = "Axel"
 commands = ["axel"]
 
 [[incumbent]]
+id = "kick"
+name = "Kick"
+
+[[incumbent]]
+id = "vlc"
+name = "VLC media player"
+maker = "VideoLAN"
+aliases = ["VLC"]
+commands = ["vlc"]
+apps = ["VLC"]
+
+[[incumbent]]
 id = "raycast"
 name = "Raycast"
 apps = ["Raycast"]
