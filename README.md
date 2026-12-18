@@ -55,7 +55,7 @@ The same catalog is open to scripts and AI agents: a built-in **MCP server** for
 - [Rewrite your own app in Rust](#rewrite-your-own-app-in-rust)
 - [FAQ](#faq)
 - [Contributing](#contributing)
-- [Team](#team) · [License](#license)
+- [Sponsor](#sponsor) · [Team](#team) · [License](#license)
 
 ## Features
 
@@ -353,6 +353,10 @@ category = "terminal"
 - [Add an app](CONTRIBUTING.md#add-an-app), or [suggest one in an issue](https://github.com/rustyardorg/rustyard/issues/new?template=app-suggestion.yml)
 - [Work on Rustyard's code](CONTRIBUTING.md#work-on-rustyard) and its [development notes](docs/DEVELOPMENT.md)
 - [How Rustyard works](docs/HOW-IT-WORKS.md) · [Packaging](packaging/README.md) · [API and Worker](worker/README.md) · [Performance](docs/PERFORMANCE.md) · [Code of conduct](CODE_OF_CONDUCT.md)
+
+## Sponsor
+
+[Sponsor Rustyard on GitHub](https://github.com/sponsors/rustyardorg). Rustyard's maintainers don't keep it: sponsorships go on to the Rust projects listed in Rustyard, to people who contribute to it, and to running costs. See [FUNDING.md](FUNDING.md).
 
 ## Team
 
