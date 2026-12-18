@@ -267,6 +267,10 @@ impl Rustyard {
                 self.detail = None;
                 self.page = Page::Discover;
             }
+            Message::Category(c) => {
+                self.category = c;
+                self.shown = PAGE;
+            }
             Message::Open(id) => {
                 self.detail = Some(id.clone());
                 self.show_tech = false;

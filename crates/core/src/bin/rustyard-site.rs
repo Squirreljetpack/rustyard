@@ -20,6 +20,7 @@ use std::fmt::Write;
 use std::io::Cursor;
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::LazyLock;
 
 const SITE: &str = "https://rustyard.store";
 /// The Cloudflare Worker with the search API and the remote MCP server (`worker/`).
@@ -31,10 +32,12 @@ const TO_REPO: &str = r#"referrerpolicy="origin""#;
 /// The Windows install command on the Get page; nothing in it needs escaping.
 const INSTALL_LINE: &str = "irm https://rustyard.store/install.ps1 | iex";
 const SAFETY: &str = "Rustyard checks where software comes from, not what it does. Being open source or written in Rust does not make software safe.";
+const PRIVACY: &str = "No accounts, cookies or tracking. Search runs in your browser and nothing you type leaves it.";
 /// What directories should file Rustyard under as "an alternative to".
 const REPLACES: &str = "Mac App Store, Microsoft Store or Setapp";
 
 struct InstallMethod {
+    os: Option<Os>,
     system: &'static str,
     how: &'static str,
     ready: bool,
@@ -45,48 +48,56 @@ struct InstallMethod {
 /// README's install table to the same `ready` values, so flip one in both.
 const INSTALL: [InstallMethod; 8] = [
     InstallMethod {
+        os: Some(Os::Macos),
         system: "macOS 11 or later",
         how: "`brew install --cask rustyardorg/tap/rustyard`",
         ready: true,
         waiting_for: "",
     },
     InstallMethod {
+        os: Some(Os::Windows),
         system: "Windows 10 and 11",
         how: "the zip from https://rustyard.store/get/",
         ready: true,
         waiting_for: "",
     },
     InstallMethod {
+        os: Some(Os::Windows),
         system: "Windows 10 and 11",
         how: "`winget install Rustyard.Rustyard`",
         ready: false,
         waiting_for: "WinGet",
     },
     InstallMethod {
+        os: Some(Os::Linux),
         system: "Arch Linux",
         how: "`yay -S rustyard-bin`",
         ready: false,
         waiting_for: "the AUR",
     },
     InstallMethod {
+        os: Some(Os::Linux),
         system: "Debian 12+, Ubuntu 22.04+",
         how: "`sudo apt install ./rustyard_*.deb`",
         ready: true,
         waiting_for: "",
     },
     InstallMethod {
+        os: Some(Os::Linux),
         system: "Fedora, RHEL 10, openSUSE",
         how: "`sudo dnf install ./rustyard-*.rpm`",
         ready: true,
         waiting_for: "",
     },
     InstallMethod {
+        os: Some(Os::Linux),
         system: "Nix",
         how: "`nix profile install github:rustyardorg/rustyard`",
         ready: true,
         waiting_for: "",
     },
     InstallMethod {
+        os: None,
         system: "From source (Rust 1.88+)",
         how: "`cargo install --git https://github.com/rustyardorg/rustyard --locked rustyard`",
         ready: true,
@@ -189,7 +200,7 @@ fn build(index: &Path, out: &Path, search: Option<&Path>) -> rustyard_core::Resu
     map.push_str("</urlset>\n");
     let summary = llms(&index);
     let not_found = not_found();
-    let files: [(&str, &[u8]); 4] = [
+    let files: [(&str, &[u8]); 10] = [
         ("llms.txt", summary.as_bytes()),
         ("sitemap.xml", map.as_bytes()),
         ("404.html", not_found.as_bytes()),
@@ -197,42 +208,111 @@ fn build(index: &Path, out: &Path, search: Option<&Path>) -> rustyard_core::Resu
             "robots.txt",
             b"User-agent: *\nAllow: /\nSitemap: https://rustyard.store/sitemap.xml\n",
         ),
+        ("style.css", stylesheet().as_bytes()),
+        ("site.js", SITE_JS),
+        ("theme.js", THEME_JS),
+        ("logo.png", include_bytes!("../../../rustyard/assets/logo-256.png")),
+        ("favicon.png", include_bytes!("../../../rustyard/assets/logo-64.png")),
+        ("fonts/OFL.txt", include_bytes!("../../../../site/fonts/OFL.txt")),
     ];
-    for (name, bytes) in files.into_iter().chain(STATIC_FILES) {
-        std::fs::write(out.join(name), bytes)?;
+    for (name, bytes) in files.into_iter().chain(FILES) {
+        let file = out.join(name);
+        std::fs::create_dir_all(file.parent().expect("site files are in a folder"))?;
+        std::fs::write(file, bytes)?;
     }
     Ok(pages.len())
 }
 
-const STYLE: &[u8] = include_bytes!("../../../../site/style.css");
-const SITE_JS: &[u8] = include_bytes!("../../../../site/site.js");
+const STYLE: &str = include_str!("../../../../site/style.css");
+/// A pixel moon, shown in the light theme, and a pixel sun, shown in the dark.
+const THEME_ICONS: &str = r#"<svg class="moon" viewBox="0 0 12 12" aria-hidden="true" shape-rendering="crispEdges"><path d="M4 0h4v1h-4zM2 1h3v1h-3zM1 2h3v1h-3zM1 3h2v1h-2zM0 4h3v1h-3zM0 5h3v1h-3zM0 6h3v1h-3zM0 7h3v1h-3zM1 8h3v1h-3zM10 8h1v1h-1zM1 9h4v1h-4zM8 9h3v1h-3zM2 10h8v1h-8zM4 11h4v1h-4z"/></svg><svg class="sun" viewBox="0 0 12 12" aria-hidden="true" shape-rendering="crispEdges"><path d="M5 0h2v1h-2zM1 1h1v1h-1zM5 1h2v1h-2zM10 1h1v1h-1zM2 2h1v1h-1zM9 2h1v1h-1zM4 3h4v1h-4zM3 4h6v1h-6zM0 5h2v1h-2zM3 5h6v1h-6zM10 5h2v1h-2zM0 6h2v1h-2zM3 6h6v1h-6zM10 6h2v1h-2zM3 7h6v1h-6zM4 8h4v1h-4zM2 9h1v1h-1zM9 9h1v1h-1zM1 10h1v1h-1zM5 10h2v1h-2zM10 10h1v1h-1zM5 11h2v1h-2z"/></svg>"#;
 /// `irm https://rustyard.store/install.ps1 | iex` installs Rustyard on Windows.
 const INSTALL_PS1: &[u8] = include_bytes!("../../../../site/install.ps1");
 
-/// Files copied into the site root as they are.
-const STATIC_FILES: [(&str, &[u8]); 6] = [
-    ("style.css", STYLE),
-    ("site.js", SITE_JS),
+const SITE_JS: &[u8] = include_bytes!("../../../../site/site.js");
+const THEME_JS: &[u8] = include_bytes!("../../../../site/theme.js");
+
+/// Fonts and pictures the pages and the stylesheet load, each served at a
+/// versioned address (see [`asset`]).
+const FILES: [(&str, &[u8]); 18] = [
     ("install.ps1", INSTALL_PS1),
-    ("logo.png", include_bytes!("../../../rustyard/assets/logo-256.png")),
-    ("favicon.png", include_bytes!("../../../rustyard/assets/logo-64.png")),
-    // The "R" of the headline, as the official vector so it stays sharp
-    // at any size; the stylesheet fills it with orange.
     (
-        "rust-logo.svg",
-        include_bytes!("../../../rustyard/assets/rust-logo.svg"),
+        "fonts/Geist-Regular.woff2",
+        include_bytes!("../../../../site/fonts/Geist-Regular.woff2"),
     ),
+    (
+        "fonts/Geist-Medium.woff2",
+        include_bytes!("../../../../site/fonts/Geist-Medium.woff2"),
+    ),
+    (
+        "fonts/Geist-SemiBold.woff2",
+        include_bytes!("../../../../site/fonts/Geist-SemiBold.woff2"),
+    ),
+    (
+        "fonts/GeistMono-Regular.woff2",
+        include_bytes!("../../../../site/fonts/GeistMono-Regular.woff2"),
+    ),
+    (
+        "fonts/GeistMono-Medium.woff2",
+        include_bytes!("../../../../site/fonts/GeistMono-Medium.woff2"),
+    ),
+    ("art/band.svg", include_bytes!("../../../../site/art/band.svg")),
+    ("art/footer.svg", include_bytes!("../../../../site/art/footer.svg")),
+    (
+        "art/footer-night.svg",
+        include_bytes!("../../../../site/art/footer-night.svg"),
+    ),
+    ("art/wordmark.svg", include_bytes!("../../../../site/art/wordmark.svg")),
+    (
+        "art/dissolve-orange.svg",
+        include_bytes!("../../../../site/art/dissolve-orange.svg"),
+    ),
+    (
+        "art/dissolve-rust.svg",
+        include_bytes!("../../../../site/art/dissolve-rust.svg"),
+    ),
+    (
+        "art/dissolve-char.svg",
+        include_bytes!("../../../../site/art/dissolve-char.svg"),
+    ),
+    ("art/rust-r.svg", include_bytes!("../../../../site/art/rust-r.svg")),
+    (
+        "art/store-light.webp",
+        include_bytes!("../../../../site/art/store-light.webp"),
+    ),
+    (
+        "art/store-dark.webp",
+        include_bytes!("../../../../site/art/store-dark.webp"),
+    ),
+    ("art/hero.gif", include_bytes!("../../../../docs/assets/hero.gif")),
+    ("art/hero.png", include_bytes!("../../../../docs/assets/hero.png")),
 ];
 
-/// The address of a stylesheet or script, with a version taken from its
-/// contents: `/style.css?v=1a2b3c4d5e`. The host lets browsers keep these
-/// files for hours, so a changed file needs a new address to reach visitors
-/// with the pages that need it.
+/// site/style.css with each `"/<file>"` of [`FILES`] it names replaced by
+/// that file's versioned address, so a changed font or picture also gives
+/// the stylesheet a new address.
+fn stylesheet() -> &'static str {
+    static CSS: LazyLock<String> = LazyLock::new(|| {
+        FILES.iter().fold(STYLE.to_string(), |css, (name, bytes)| {
+            css.replace(&format!("\"/{name}\""), &format!("\"{}\"", versioned(name, bytes)))
+        })
+    });
+    &CSS
+}
+
+/// The address of a stylesheet, script, font or picture, with a version
+/// taken from its contents: `/style.css?v=1a2b3c4d5e`. The host lets browsers
+/// keep these files for hours, so a changed file needs a new address to reach
+/// visitors with the pages that need it.
 fn asset(name: &str) -> String {
     let bytes = match name {
-        "style.css" => STYLE,
+        "style.css" => stylesheet().as_bytes(),
         "site.js" => SITE_JS,
-        _ => panic!("no asset named {name}"),
+        "theme.js" => THEME_JS,
+        _ => match FILES.iter().find(|(n, _)| *n == name) {
+            Some((_, bytes)) => bytes,
+            None => panic!("no asset named {name}"),
+        },
     };
     versioned(name, bytes)
 }
@@ -387,29 +467,15 @@ fn icon(name: &str) -> String {
             r#"<path class="fill" d="M12 3.2l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 17l-5.4 2.9 1.1-6.1-4.5-4.2 6.1-.8z"/>"#
         }
         "arrow" => r#"<path d="M5 12h14M13 6l6 6-6 6"/>"#,
-        "clock" => r#"<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>"#,
-        "all" => {
-            r#"<rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/>"#
-        }
-        "terminal" => r#"<rect x="3" y="4.5" width="18" height="15" rx="2"/><path d="m7 10 3 2.5L7 15M12.5 15H17"/>"#,
-        "development" => r#"<path d="m15.5 7 5 5-5 5M8.5 7l-5 5 5 5"/>"#,
-        "productivity" => r#"<rect x="4" y="4" width="16" height="16" rx="2.5"/><path d="m8.5 12 2.5 2.5 4.5-5"/>"#,
-        "server" => {
-            r#"<rect x="4" y="4" width="16" height="7" rx="1.5"/><rect x="4" y="13" width="16" height="7" rx="1.5"/><path d="M8 7.5h.01M8 16.5h.01"/>"#
-        }
-        "system" => {
-            r#"<rect x="6.5" y="6.5" width="11" height="11" rx="1.5"/><path d="M10 3v3.5M14 3v3.5M10 17.5V21M14 17.5V21M3 10h3.5M3 14h3.5M17.5 10H21M17.5 14H21"/>"#
-        }
-        "data" => {
-            r#"<ellipse cx="12" cy="6" rx="7" ry="2.8"/><path d="M5 6v12c0 1.5 3.1 2.8 7 2.8s7-1.3 7-2.8V6M5 12c0 1.5 3.1 2.8 7 2.8s7-1.3 7-2.8"/>"#
-        }
-        "social" => r#"<path d="M20 15.5a2 2 0 0 1-2 2H8.5L4 21V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2z"/>"#,
-        "games" => {
-            r#"<rect x="3" y="7" width="18" height="11" rx="5"/><path d="M8 10.5v4M6 12.5h4M15.5 11.5h.01M17.5 13.5h.01"/>"#
-        }
+        "download" => r#"<path d="M12 4v11M7 10.5l5 5 5-5M5 19.5h14"/>"#,
         _ => r#"<circle cx="12" cy="12" r="3"/>"#,
     };
     format!(r#"<svg class="i" viewBox="0 0 24 24" aria-hidden="true">{paths}</svg>"#)
+}
+
+/// GitHub's mark, filled in the text colour. Decorative like [`icon`].
+fn github_mark() -> &'static str {
+    r#"<svg class="gh" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38v-1.34c-2.23.48-2.7-1.07-2.7-1.07-.36-.92-.89-1.17-.89-1.17-.73-.5.05-.49.05-.49.8.06 1.23.83 1.23.83.72 1.22 1.87.87 2.33.66.07-.52.28-.87.5-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.83-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.2c0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>"#
 }
 
 /// A star count with its icon, read out as "97.2k GitHub stars".
@@ -482,10 +548,12 @@ fn replaced_programs(index: &Index) -> usize {
 }
 
 /// The closing panel: Rustyard installs and updates all of this.
-fn get_panel() -> &'static str {
-    "<aside class=\"cta\"><img src=\"/favicon.png\" width=\"44\" height=\"44\" alt=\"\"><div><h2>Install and update them all from one place</h2>\
-<p>Rustyard finds these apps, installs them checked against their published checksums, and tells you when there is a new version. Free and open source.</p></div>\
+fn get_panel() -> String {
+    format!(
+        "<aside class=\"cta\"><img src=\"/favicon.png\" width=\"44\" height=\"44\" alt=\"\"><div><h2>Install and update them all from one place</h2>\
+<p>Rustyard finds these apps, installs them checked against their published checksums, and tells you when there is a new version. Free and open source. {SAFETY}</p></div>\
 <a class=\"button\" href=\"/get/\">Get Rustyard</a></aside>\n"
+    )
 }
 
 /// "Apps / Terminal / Zed", the last one the current page.
@@ -766,7 +834,7 @@ fn agents_page(index: &Index) -> String {
         r#"<header class="page-head"><h1>Use Rustyard from AI agents</h1>
 <p class="intro">Claude, Codex, Cursor and other agents can search the {n} applications here, find what replaces a program, and install apps on your computer through Rustyard.</p></header>
 <div class="doc">
-<h2>On your computer: <code>rustyard mcp</code></h2>
+<h2 id="mcp">On your computer: <code>rustyard mcp</code></h2>
 <p>An MCP server that comes with Rustyard. Agents can search, read details, list what Rustyard installed, scan for programs with a Rust alternative, and install, update or uninstall apps. Each change needs your approval. It refuses downloads it cannot verify, installers that need administrator rights and package managers other than Homebrew, and tells you the command to run yourself instead.</p>
 <pre><code>claude mcp add rustyard -- rustyard mcp</code></pre>
 <p>Codex, in <code>~/.codex/config.toml</code>:</p>
@@ -777,7 +845,7 @@ args = ["mcp"]</code></pre>
 <h2>On the web: {api}/mcp</h2>
 <p>A read-only MCP server for agents that cannot run programs, such as claude.ai and ChatGPT. It searches the registry and returns details and alternatives. It installs nothing.</p>
 <pre><code>claude mcp add --transport http rustyard-web {api}/mcp</code></pre>
-<h2>Search API</h2>
+<h2 id="api">Search API</h2>
 <pre><code>GET {api}/v1/search?q=postman
 GET {api}/v1/alternatives/vscode
 GET {api}/v1/apps/ripgrep</code></pre>
@@ -858,6 +926,12 @@ fn rustyard_ld(version: &str) -> Vec<Value> {
     ]
 }
 
+/// Where the site's borrowed artwork and fonts come from, as their licences ask.
+const ARTWORK: &str = r#"<section class="block doc"><h2>Artwork and fonts</h2>
+<p>The R in the front page’s headline is the Rust logo © Rust Foundation, <a href="https://creativecommons.org/licenses/by/4.0/">CC-BY 4.0</a>, from <a href="https://github.com/rust-lang/rust-artwork">rust-lang/rust-artwork</a>, recoloured. Rustyard is not affiliated with or endorsed by the Rust Foundation.</p>
+<p>The site is set in Geist and Geist Mono by Vercel, under the SIL Open Font License, which is served beside the fonts.</p></section>
+"#;
+
 fn about_page(index: &Index) -> String {
     let summary = esc(&credits::summary()).replace(
         credits::EMPLOYER.0,
@@ -884,6 +958,7 @@ fn about_page(index: &Index) -> String {
         );
     }
     body.push_str("</ul>\n");
+    body.push_str(ARTWORK);
     let mut graph = vec![json!({
         "@type": "AboutPage",
         "url": format!("{SITE}/about/"),
@@ -1061,6 +1136,14 @@ fn star_chart(times: &[i64], now: i64) -> String {
     svg
 }
 
+/// Where to read about and add to the project, for the closing pitch and the
+/// footer.
+fn project_links() -> String {
+    format!(
+        r#"<a href="/agents/#mcp">MCP server</a><a href="/agents/#api">API</a><a {TO_REPO} href="{REPO}/tree/main/registry">Registry</a><a {TO_REPO} href="{REPO}/blob/main/CONTRIBUTING.md">Add an app</a>"#
+    )
+}
+
 /// The closing pitch to star the project, with how its stars added up.
 /// Empty when the build has no star times.
 fn star_history() -> String {
@@ -1075,24 +1158,37 @@ fn star_history() -> String {
     let count = own_stars().unwrap_or(times.len() as u64);
     let since = moment(times[0], 400 * 86_400);
     format!(
-        r#"<section class="stars-history" aria-labelledby="stars-title">
-<div><h2 id="stars-title">Free, open source, built in the open</h2><p>Desktop app, CLI, MCP server and public API, all MIT licensed. If Rustyard found you something good, a star helps the next person find it.</p><a class="button" {TO_REPO} href="{REPO}">{star}Star on GitHub<span class="n">{n}</span></a></div>
+        r#"<section class="stars-history wrap" aria-labelledby="stars-title">
+<div><h2 id="stars-title">Free, open source, built in the open.</h2><p>Desktop app, CLI, MCP server and public API, all MIT licensed. If Rustyard found you something good, a star helps the next person find it.</p><a class="button big" {TO_REPO} href="{REPO}">{gh}Star on GitHub<span class="n"><span class="st" aria-hidden="true">★</span> {n}</span></a><p class="links"><a href="/get/">Download</a>{links}</p></div>
 <figure><figcaption><strong>Star history</strong><span>{n} stars since {since}</span></figcaption>{chart}</figure>
 </section>
 "#,
-        star = icon("star"),
+        gh = github_mark(),
         n = stars(count),
+        links = project_links(),
     )
 }
 
+/// The page around `body`: the header, and the footer with its pixel-art
+/// yard. The front page's hero shares the header's warm ground.
 fn layout(title: &str, description: &str, path: &str, body: &str) -> String {
     let (title, description) = (esc(title), esc(description));
     let count = own_stars().map(|n| format!(", {} stars", stars(n))).unwrap_or_default();
     let nav_count = own_stars()
-        .map(|n| format!(r#"<span class="n">{}</span>"#, stars(n)))
+        .map(|n| {
+            format!(
+                r#"<span class="n"><span class="st" aria-hidden="true">★</span>{}</span>"#,
+                stars(n)
+            )
+        })
+        .unwrap_or_default();
+    let footer_count = own_stars()
+        .map(|n| format!(r#"<span class="st" aria-hidden="true">★</span> {} · "#, stars(n)))
         .unwrap_or_default();
     let authors = credits::names();
-    let (style, script) = (asset("style.css"), asset("site.js"));
+    let (style, script, theme) = (asset("style.css"), asset("site.js"), asset("theme.js"));
+    let (regular, semibold) = (asset("fonts/Geist-Regular.woff2"), asset("fonts/Geist-SemiBold.woff2"));
+    let wordmark = asset("art/wordmark.svg");
     let section = path.split('/').next().unwrap_or_default();
     let here = |s: &str| match (s == section, path == format!("{s}/")) {
         (true, true) => r#" aria-current="page""#,
@@ -1102,14 +1198,15 @@ fn layout(title: &str, description: &str, path: &str, body: &str) -> String {
     let (nav_apps, nav_alt, nav_agents, nav_about) =
         (here("apps"), here("alternatives"), here("agents"), here("about"));
     let home_class = if path.is_empty() { r#" class="home""# } else { "" };
-    let (search_icon, star_icon) = (icon("search"), icon("star"));
+    let search_icon = icon("search");
+    let (gh, links) = (github_mark(), project_links());
     format!(
         r##"<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'">
 <meta name="referrer" content="no-referrer">
 <title>{title}</title>
 <meta name="description" content="{description}">
@@ -1121,33 +1218,30 @@ fn layout(title: &str, description: &str, path: &str, body: &str) -> String {
 <meta property="og:url" content="{SITE}/{path}">
 <meta property="og:image" content="{SITE}/logo.png">
 <link rel="icon" href="/favicon.png">
+<link rel="preload" href="{regular}" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="{semibold}" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="{style}">
+<script src="{theme}"></script>
 <script src="{script}" defer></script>
 </head>
 <body{home_class}>
 <a class="skip" href="#main">Skip to content</a>
 <header class="top">
 <div class="top-in">
-<a class="brand" href="/"><img src="/favicon.png" width="30" height="30" alt=""><span>rustyard</span></a>
+<a class="brand" href="/"><img src="/favicon.png" width="36" height="36" alt=""><span>rustyard</span></a>
 <nav aria-label="Main"><a href="/#apps"{nav_apps}>Apps</a><a href="/alternatives/"{nav_alt}>Alternatives</a><a href="/agents/"{nav_agents}>For agents</a><a href="/about/"{nav_about}>About</a></nav>
 <form class="find" role="search" action="/" method="get"><label class="sr" for="find">Search apps</label>{search_icon}<input id="find" name="q" type="search" placeholder="Search apps" autocomplete="off"></form>
-<div class="actions"><a class="ghost" {TO_REPO} href="{REPO}" aria-label="Star Rustyard on GitHub{count}">{star_icon}<span>Star</span>{nav_count}</a><a class="button" href="/get/">Get Rustyard</a></div>
+<div class="actions"><button class="theme-toggle" type="button" aria-label="Switch to dark mode" hidden>{THEME_ICONS}</button><a class="star-split" {TO_REPO} href="{REPO}" aria-label="Star Rustyard on GitHub{count}"><span class="s">{gh}Star</span>{nav_count}</a><a class="button" href="/get/">Get<span class="long"> Rustyard</span></a></div>
 </div>
 </header>
 <main id="main">
 {body}</main>
 <footer class="bottom">
+<img class="wordmark" src="{wordmark}" width="474" height="94" alt="">
 <div class="bottom-in">
-<div class="about-site">
-<a class="brand" href="/"><img src="/favicon.png" width="26" height="26" alt=""><span>rustyard</span></a>
-<p>The free, open-source app store for software written in Rust. {SAFETY}</p>
-<p>Rustyard is free and open source, made by <a href="/about/">{authors}</a>.</p>
+<div class="row"><a class="pill" {TO_REPO} href="{REPO}">{footer_count}MIT licensed, open source</a><a class="gh-button" {TO_REPO} href="{REPO}" aria-label="Rustyard on GitHub">{gh}</a></div>
+<div class="row"><div class="credit"><p>A team effort by <a href="/about/">{authors}</a>. Not affiliated with the Rust Foundation.</p><p>{PRIVACY}</p></div><nav aria-label="Footer"><a href="/#apps">Apps</a><a href="/alternatives/">Alternatives</a>{links}</nav></div>
 </div>
-<div><h2>Browse</h2><ul><li><a href="/#apps">All apps</a></li><li><a href="/alternatives/">Alternatives</a></li><li><a href="/get/">Get Rustyard</a></li></ul></div>
-<div><h2>Project</h2><ul><li><a {TO_REPO} href="{REPO}">Source on GitHub</a></li><li><a {TO_REPO} href="{REPO}/blob/main/CONTRIBUTING.md">Add an application</a></li><li><a href="/agents/">MCP and API</a></li><li><a href="/about/">Who makes it</a></li></ul></div>
-<div><h2>Privacy</h2><p>No accounts, cookies or tracking. Search runs in your browser and nothing you type leaves it.</p></div>
-</div>
-<p class="credit">Rust logo © Rust Foundation, <a href="https://creativecommons.org/licenses/by/4.0/">CC-BY 4.0</a>, from <a href="https://github.com/rust-lang/rust-artwork">rust-lang/rust-artwork</a>, recoloured. Rustyard is not affiliated with or endorsed by the Rust Foundation.</p>
 </footer>
 </body>
 </html>
@@ -1227,25 +1321,50 @@ fn card(index: &Index, app: &App) -> String {
     card_replacing(app, &replaces(index, app), all_direct)
 }
 
-/// A card that names `old` as what the app replaces: struck out when it
-/// replaces them fully, "Alternative to" when only in part.
+/// The pixel dissolve along a card's top edge: orange, rust or charcoal by
+/// category, as the containers in the yard are painted.
+fn dissolve(category: Option<&str>) -> &'static str {
+    match category {
+        Some("productivity" | "data") => "d-rust",
+        Some("terminal" | "system") => "d-char",
+        _ => "d-orange",
+    }
+}
+
+/// A release tag as a card shows it: "v1.2.3" for a plain version, and the
+/// tag as published when it names more than the version, like
+/// "rust-v0.179.0".
+fn card_version(tag: &str) -> String {
+    let shown = version::display(tag);
+    if shown.starts_with(|c: char| c.is_ascii_digit()) {
+        format!("v{shown}")
+    } else {
+        shown.to_string()
+    }
+}
+
+/// A card that names `old` as what the app is for, with how closely it
+/// replaces them. site.js swaps the names in `<s>` for the one a search
+/// matched and marks it partial or not, and the stylesheet shows the Direct
+/// or Partial badge to match.
 fn card_replacing(app: &App, old: &[String], direct: bool) -> String {
     let flag = flags(app);
     let struck = if direct { "<s>" } else { r#"<s class="partial">"# };
-    let category = app
-        .manifest
-        .category
-        .as_deref()
-        .map(|c| format!(r#"<span class="cat">{}</span>"#, esc(&category_name(c))))
-        .unwrap_or_default();
     let updated = updated_at(app);
-    let when = updated
-        .map(|d| format!(r#"<span class="when">{}Updated {}</span>"#, icon("clock"), time(d)))
+    let rust = match app.meta.rust_percent {
+        0 => String::new(),
+        p => format!("<span>{p}% Rust</span>"),
+    };
+    let ver = app
+        .meta
+        .latest_version
+        .as_deref()
+        .map(|v| format!(r#"<span class="ver">{}</span>"#, esc(&card_version(v))))
         .unwrap_or_default();
-    // site.js swaps the struck names for the one a search matched.
     format!(
-        r#"<a class="card" href="/apps/{id}/" data-id="{id}" data-stars="{n}" data-updated="{updated}" data-name="{sort}" data-os="{os}" data-category="{cat}"><span class="card-top">{tile}{category}</span><span class="what">{struck}{old}</s><strong>{name}{flag}</strong><span class="about">{about}</span></span><span class="meta">{stars}{when}</span></a>
+        r#"<a class="card {dissolve}" href="/apps/{id}/" data-id="{id}" data-stars="{n}" data-updated="{updated}" data-name="{sort}" data-os="{os}" data-category="{cat}"><span class="card-top">{tile}{fit}</span><span class="what"><strong>{name}{flag}</strong><span class="for">for {struck}{old}</s>.</span><span class="about">{about}</span></span><span class="meta">{stars}{rust}{ver}</span></a>
 "#,
+        dissolve = dissolve(app.manifest.category.as_deref()),
         id = esc(app.id()),
         n = app.meta.stars,
         updated = esc(updated.unwrap_or_default()),
@@ -1253,6 +1372,7 @@ fn card_replacing(app: &App, old: &[String], direct: bool) -> String {
         os = os_keys(app),
         cat = esc(app.manifest.category.as_deref().unwrap_or_default()),
         tile = tile(app),
+        fit = fit_badges(),
         old = esc(&old.join(", ")),
         name = esc(&app.manifest.name),
         about = esc(app.description()),
@@ -1260,23 +1380,9 @@ fn card_replacing(app: &App, old: &[String], direct: bool) -> String {
     )
 }
 
-/// A small card for the shelves: logo, name, version and when.
-fn mini(app: &App) -> String {
-    let version = app
-        .meta
-        .latest_version
-        .as_deref()
-        .map(|v| format!(r#"<span class="ver">{}</span>"#, esc(version::display(v))))
-        .unwrap_or_default();
-    let when = updated_at(app).map(time).unwrap_or_default();
-    format!(
-        r#"<a class="mini" href="/apps/{}/">{}<span><strong>{}{}</strong><span class="sub">{version}{when}</span></span></a>
-"#,
-        esc(app.id()),
-        tile(app),
-        esc(&app.manifest.name),
-        flags(app),
-    )
+/// Both badges; the stylesheet shows the one that matches the card's `<s>`.
+fn fit_badges() -> &'static str {
+    r#"<span class="fit direct" title="Same job, same way of working."><span class="mark" aria-hidden="true"></span>Direct</span><span class="fit partial" title="Overlaps, but works differently."><span class="mark" aria-hidden="true"></span>Partial</span>"#
 }
 
 /// What the front page's search reads (crates/site-search): registry/index.json
@@ -1326,44 +1432,72 @@ fn search_data(index: &Index) -> String {
     .replace('<', "\\u003c")
 }
 
-/// Popular swaps, as on the app's Discover page: the first alternative that
-/// is all Rust for each of [`FEATURED`].
-fn swaps(index: &Index) -> String {
-    let mut out = String::new();
-    for id in FEATURED {
-        let Some(inc) = index.incumbent(id) else { continue };
-        let Some((app, rel, _)) = index
+/// How many programs the front page lists under "Find by the program you use".
+const SWAP_ROWS: usize = 12;
+
+/// The programs to find by on the front page: [`FEATURED`] first, as on the
+/// app's Discover page, then those whose best alternative has the most
+/// stars. Each with its alternatives written mainly in Rust, best first.
+fn swap_programs(index: &Index) -> Vec<(&Incumbent, Vec<(&App, Relation)>)> {
+    let found = |inc: &Incumbent| -> Vec<(&App, Relation)> {
+        index
             .alternatives_for(inc)
             .into_iter()
-            .find(|(a, ..)| !a.partial_rust())
-        else {
-            continue;
+            .filter(|(a, ..)| !a.partial_rust())
+            .map(|(a, r, _)| (a, r))
+            .collect()
+    };
+    let mut out: Vec<(&Incumbent, Vec<(&App, Relation)>)> = FEATURED
+        .iter()
+        .filter_map(|id| index.incumbent(id))
+        .map(|inc| (inc, found(inc)))
+        .filter(|(_, apps)| !apps.is_empty())
+        .collect();
+    let mut rest: Vec<(&Incumbent, Vec<(&App, Relation)>)> = index
+        .incumbents
+        .iter()
+        .filter(|inc| !out.iter().any(|(o, _)| o.id == inc.id))
+        .map(|inc| (inc, found(inc)))
+        .filter(|(_, apps)| !apps.is_empty())
+        .collect();
+    let best = |apps: &[(&App, Relation)]| apps.iter().map(|(a, _)| a.meta.stars).max().unwrap_or(0);
+    rest.sort_by(|a, b| best(&b.1).cmp(&best(&a.1)).then(a.0.name.cmp(&b.0.name)));
+    out.extend(rest);
+    out.truncate(SWAP_ROWS);
+    out
+}
+
+/// "Find by the program you use": a program, the logos of what replaces it
+/// and their names, linking to its alternatives page.
+fn swaps(index: &Index) -> String {
+    let mut out = String::new();
+    for (inc, apps) in swap_programs(index) {
+        let logos: String = apps.iter().take(3).map(|(a, _)| tile(a)).collect();
+        let names: Vec<String> = apps.iter().take(2).map(|(a, _)| esc(&a.manifest.name)).collect();
+        let more = match apps.len().saturating_sub(2) {
+            0 => String::new(),
+            n => format!(r#"<span aria-hidden="true"> +{n}</span><span class="sr"> and {n} more</span>"#),
         };
         let _ = writeln!(
             out,
-            r#"<a class="swap" href="/apps/{}/">{}{}</s><strong>{}</strong><span class="swap-foot">{}{}</span><span class="swap-logo">{}</span></a>"#,
-            esc(app.id()),
-            if rel == Relation::Direct {
-                "<s>"
-            } else {
-                r#"<s class="partial">"#
-            },
+            r#"<a class="swap" href="/alternatives/{}/"><strong>{}</strong><span class="to" aria-hidden="true">→</span><span class="logos">{logos}</span><span class="names"><span class="sr">: </span>{}{more}</span></a>"#,
+            esc(&inc.id),
             esc(&inc.name),
-            esc(&app.manifest.name),
-            relation_tag(rel),
-            star_count(app.meta.stars),
-            tile(app)
+            names.join(", "),
         );
     }
     if out.is_empty() {
         return out;
     }
     format!(
-        "<section id=\"swaps\" class=\"shelf\">\n{}<div class=\"swaps\">\n{out}</div>\n</section>\n",
+        "<section id=\"swaps\" class=\"shelf wrap\">\n{}<div class=\"swaps\">\n{out}</div>\n</section>\n",
         shelf_head(
-            "Popular swaps",
-            "The programs people replace most, and the Rust app that does the job.",
-            Some(("All alternatives", "/alternatives/"))
+            "Find by the program you use",
+            "",
+            Some((
+                &format!("All {} programs, A to Z", replaced_programs(index)),
+                "/alternatives/"
+            ))
         )
     )
 }
@@ -1380,38 +1514,169 @@ fn shelf_head(title: &str, about: &str, more: Option<(&str, &str)>) -> String {
             )
         })
         .unwrap_or_default();
+    let about = if about.is_empty() {
+        String::new()
+    } else {
+        format!("<p>{}</p>", esc(about))
+    };
     format!(
-        "<div class=\"shelf-head\"><div><h2>{}</h2><p>{}</p></div>{more}</div>\n",
-        esc(title),
-        esc(about)
+        "<div class=\"shelf-head\"><div><h2>{}</h2>{about}</div>{more}</div>\n",
+        esc(title)
     )
 }
 
-/// The apps with the newest releases, all of them written in Rust.
-fn recent(index: &Index) -> String {
-    let mut apps: Vec<&App> = index
-        .apps
+/// The command that installs Rustyard on `os` by itself, with nothing
+/// downloaded first.
+fn install_command(os: Os) -> Option<&'static str> {
+    INSTALL
         .iter()
-        .filter(|a| !a.partial_rust() && a.meta.released_at.is_some() && a.manifest.kind == Kind::Application)
-        .collect();
-    apps.sort_by(|a, b| {
-        b.meta
-            .released_at
-            .cmp(&a.meta.released_at)
-            .then(b.meta.stars.cmp(&a.meta.stars))
-    });
-    if apps.is_empty() {
-        return String::new();
+        .find(|m| m.os == Some(os) && m.ready && m.how.starts_with('`') && !m.how.contains("./"))
+        .map(|m| m.how.trim_matches('`'))
+}
+
+/// The systems Rustyard installs on today for `os`, as one phrase.
+fn install_systems(os: Os) -> String {
+    let mut systems: Vec<&str> = Vec::new();
+    for m in INSTALL.iter().filter(|m| m.os == Some(os) && m.ready) {
+        if !systems.contains(&m.system) {
+            systems.push(m.system);
+        }
     }
-    let mut out = format!(
-        "<section id=\"recent\" class=\"shelf\">\n{}<div class=\"minis\">\n",
-        shelf_head("New releases", "Apps that shipped a new version most recently.", None)
-    );
-    for app in apps.into_iter().take(8) {
-        out.push_str(&mini(app));
+    listed(&systems)
+}
+
+/// The front page's download: a macOS, Windows and Linux switch made of
+/// radio buttons, so it needs no script, and for the system picked the
+/// download, the command that installs it and what it runs on. A system
+/// with a build for each kind of processor goes to /get/, which picks the
+/// one for the visitor's computer.
+fn install_cta(index: &Index, apps: usize) -> String {
+    let systems = [(Os::Macos, "macOS"), (Os::Windows, "Windows"), (Os::Linux, "Linux")];
+    let files = rustyard_downloads(index);
+    let version = esc(rustyard_version(index));
+    let (mut radios, mut labels, mut links, mut rest) = (String::new(), String::new(), String::new(), String::new());
+    for (i, (os, name)) in systems.iter().enumerate() {
+        let key = os.key();
+        let checked = if i == 0 { " checked" } else { "" };
+        let _ = write!(
+            radios,
+            r#"<input class="sr" type="radio" name="system" id="get-{key}"{checked}>"#
+        );
+        let _ = write!(labels, r#"<label for="get-{key}">{name}</label>"#);
+        let builds: Vec<&String> = files.iter().filter(|(p, _)| p.os == *os).map(|(_, u)| u).collect();
+        let url = match builds.as_slice() {
+            [only] => (*only).clone(),
+            _ => "/get/".to_string(),
+        };
+        let told = if url.starts_with(REPO) && !url.starts_with(&format!("{REPO}/releases/download/")) {
+            format!("{TO_REPO} ")
+        } else {
+            String::new()
+        };
+        let _ = write!(
+            links,
+            r#"<a class="button big {key}" {told}href="{}">{}Download for {name}</a>"#,
+            esc(&url),
+            icon("download")
+        );
+        if let Some(cmd) = install_command(*os) {
+            let _ = write!(
+                rest,
+                r#"<p class="cmd {key}"><span aria-hidden="true">$</span><code>{}</code></p>"#,
+                esc(cmd)
+            );
+        }
+        let _ = write!(
+            rest,
+            r#"<p class="note {key}">Free and open source · v{version} · {}</p>"#,
+            esc(&install_systems(*os))
+        );
     }
-    out.push_str("</div>\n</section>\n");
+    format!(
+        r##"<fieldset class="install"><legend class="sr">Download Rustyard for</legend>{radios}
+<div class="seg">{labels}</div>
+<div class="go">{links}<a class="browse" href="#apps">or browse {apps} apps{arrow}</a></div>
+{rest}</fieldset>
+"##,
+        arrow = icon("arrow"),
+    )
+}
+
+/// One README-style badge: a dark label and a coloured value.
+fn badge(href: &str, attrs: &str, key: &str, value: &str, tone: &str) -> String {
+    format!(
+        r#"<li><a class="badge" {attrs}href="{}"><span class="k">{}</span><span class="v {tone}">{}</span></a></li>"#,
+        esc(href),
+        esc(key),
+        esc(value)
+    )
+}
+
+/// The badges a README would show, with the values the index has.
+fn badges(index: &Index, apps: usize) -> String {
+    let repo = format!("{TO_REPO} ");
+    let mut out = String::from(r#"<ul class="badges" aria-label="About Rustyard">"#);
+    out.push_str(&badge(
+        &format!("{REPO}/releases/latest"),
+        &repo,
+        "release",
+        &format!("v{}", rustyard_version(index)),
+        "green",
+    ));
+    if let Some(n) = own_stars() {
+        out.push_str(&badge(REPO, &repo, "stars", &stars(n), "gold"));
+    }
+    out.push_str(&badge("#apps", "", "apps", &apps.to_string(), "green"));
+    out.push_str(&badge("/agents/#mcp", "", "MCP", "local + remote", "purple"));
+    out.push_str(&badge("/agents/#api", "", "OpenAPI", "3.1", "olive"));
+    out.push_str(&badge(
+        &format!("{REPO}/blob/main/LICENSE"),
+        &repo,
+        "license",
+        "MIT",
+        "blue",
+    ));
+    out.push_str("</ul>\n");
     out
+}
+
+/// The catalog in four numbers, all from the index and the star count.
+fn stats(index: &Index, apps: usize) -> String {
+    let mut out = format!(
+        r##"<section class="stats shelf wrap" aria-label="The catalog in numbers"><div class="stat-row">
+<a class="stat" href="#apps"><span class="big">{apps}</span><span>apps in the catalog</span></a>
+<a class="stat" href="/alternatives/"><span class="big">{programs}</span><span>programs with a Rust alternative</span></a>
+<div class="stat"><span class="big">{systems}</span><span>systems: Windows, Mac and Linux</span></div>
+"##,
+        programs = replaced_programs(index),
+        systems = Os::ALL.len(),
+    );
+    if let Some(n) = own_stars() {
+        let _ = writeln!(
+            out,
+            r#"<a class="stat" {TO_REPO} href="{REPO}"><span class="big">{}<span class="st" aria-hidden="true">★</span></span><span>stars on GitHub. <span class="add">Add yours →</span></span></a>"#,
+            stars(n)
+        );
+    }
+    out.push_str("</div>\n");
+    out.push_str(&badges(index, apps));
+    out.push_str("</section>\n");
+    out
+}
+
+/// What Rustyard does, beside the animation from the README. The still
+/// picture stands in for it when the visitor asks for less motion.
+fn see_it() -> String {
+    format!(
+        r#"<section class="see shelf wrap" aria-labelledby="see-title">
+<div><h2 id="see-title">Swap the programs you use for Rust ones.</h2><p>Rustyard scans your computer, shows which programs have a Rust alternative and how closely each one replaces them, then installs it in one click, checked against its published checksum.</p><a class="more" href="/get/">Get Rustyard{arrow}</a></div>
+<picture><source media="(prefers-reduced-motion: reduce)" srcset="{still}"><img src="{gif}" width="800" height="400" loading="lazy" decoding="async" alt="Containers labelled VS Code, grep and TeamViewer flip to Zed, ripgrep and RustDesk, then come together as the Rustyard logo."></picture>
+</section>
+"#,
+        arrow = icon("arrow"),
+        still = asset("art/hero.png"),
+        gif = asset("art/hero.gif"),
+    )
 }
 
 fn home(index: &Index) -> String {
@@ -1423,70 +1688,55 @@ fn home(index: &Index) -> String {
             .then(b.meta.stars.cmp(&a.meta.stars))
             .then(a.manifest.name.cmp(&b.manifest.name))
     });
+    let n = apps.len();
     let cats = categories(index);
-    let mut panel = String::new();
-    for (c, n) in &cats {
-        let _ = writeln!(
-            panel,
-            r#"<li><a href="/?category={0}#apps" data-category="{0}">{1}<span class="name">{2}</span><span class="n">{n}</span></a></li>"#,
-            esc(c),
-            icon(c),
-            esc(&category_name(c))
-        );
-    }
     let mut body = format!(
-        r#"<section class="hero">
+        r#"<section class="hero" aria-labelledby="hero-title">
+<div class="hero-in wrap">
 <div class="pitch">
-<h1>There’s a <span class="rust"><span class="r" aria-hidden="true"></span><span class="sr">R</span>ust</span> alternative for that.</h1>
-<p class="lede">The free, open-source app store for software written in Rust. Search for a program you use and see what replaces it, how closely, and on which systems.</p>
-<form role="search" action="/" method="get" class="search">
-<label class="sr" for="q">What do you want to replace?</label>
-{search}<input id="q" name="q" type="search" placeholder="What do you want to replace? VS Code, grep, tmux…" autocomplete="off" autofocus>
-</form>
-<ul class="stats"><li><strong>{n}</strong> apps</li><li><strong>{programs}</strong> programs with a Rust alternative</li><li>Windows, Mac and Linux</li></ul>
+<h1 id="hero-title">There’s a <span class="rust"><img class="r" src="{rust_r}" width="106" height="106" alt="R">ust</span> alternative for that.</h1>
+<p class="lede">Rustyard is a free app store for software written in Rust. It finds the programs on your computer that have a Rust alternative and installs them in one click.</p>
+{install}</div>
+<figure class="shot"><img class="light" src="{shot_light}" width="1600" height="1057" alt="The Rustyard app: the programs on this computer that have a Rust alternative, and the catalog of apps to install." fetchpriority="high"><img class="dark" src="{shot_dark}" width="1600" height="1057" alt="The Rustyard app: the programs on this computer that have a Rust alternative, and the catalog of apps to install." loading="lazy"></figure>
 </div>
-<nav class="cats" aria-labelledby="cats-title">
-<h2 id="cats-title">Browse by category</h2>
-<ul>
-{panel}</ul>
-<a class="more" href="/alternatives/">Find by the program you use{arrow}</a>
-</nav>
+<img class="band" src="{band}" width="1596" height="252" alt="">
 </section>
-{swaps}{recent}<section id="apps" class="catalog">
-<aside class="filters" aria-label="Filters">
-<h2 class="label">Category</h2>
-<div class="chips" role="group" aria-label="Category"><button type="button" data-category="" aria-pressed="true">{all}<span class="name">All apps</span><span class="n">{n}</span></button>"#,
+{stats}{see}{swaps}<section id="apps" class="catalog wrap" aria-labelledby="apps-title">
+<h2 id="apps-title">The catalog,<br><span>filtered your way.</span></h2>
+<form role="search" action="/" method="get" class="search">
+<label class="sr" for="q">Search by the program you use</label>
+{search}<input id="q" name="q" type="search" placeholder="Search a program you use, like VS Code" autocomplete="off"><kbd aria-hidden="true">/</kbd>
+</form>
+<p class="safe">{SAFETY}</p>
+<div class="filters">
+<div class="chips" role="group" aria-label="Category"><button type="button" data-category="" aria-pressed="true">All<span class="n">{n}</span></button>"#,
+        rust_r = asset("art/rust-r.svg"),
         search = icon("search"),
-        n = apps.len(),
-        programs = replaced_programs(index),
-        arrow = icon("arrow"),
+        install = install_cta(index, n),
+        shot_light = asset("art/store-light.webp"),
+        shot_dark = asset("art/store-dark.webp"),
+        band = asset("art/band.svg"),
+        stats = stats(index, n),
+        see = see_it(),
         swaps = swaps(index),
-        recent = recent(index),
-        all = icon("all"),
     );
-    for (c, n) in &cats {
+    for (c, count) in &cats {
         let _ = write!(
             body,
-            r#"<button type="button" data-category="{0}" aria-pressed="false">{1}<span class="name">{2}</span><span class="n">{n}</span></button>"#,
+            r#"<button type="button" data-category="{0}" aria-pressed="false">{1}<span class="n">{count}</span></button>"#,
             esc(c),
-            icon(c),
             esc(&category_name(c))
         );
     }
-    body.push_str(
-        r#"</div>
-<h2 class="label">Works on</h2>
-<div class="chips os" role="group" aria-label="Works on"><button type="button" data-os="" aria-pressed="true">Any system</button><button type="button" data-os="windows" aria-pressed="false">Windows</button><button type="button" data-os="macos" aria-pressed="false">Mac</button><button type="button" data-os="linux" aria-pressed="false">Linux</button></div>
-</aside>
-<div class="results">
-<div class="bar"><h2 id="count" aria-live="polite">"#,
-    );
     let _ = write!(
         body,
-        r#"{} applications</h2><label class="sort">Sort <select id="sort"><option value="">Best match</option><option value="stars">Most stars</option><option value="updated">Recently updated</option><option value="name">Name</option></select></label></div>
+        r#"</div>
+<div class="tools"><div class="chips os" role="group" aria-label="Works on"><button type="button" data-os="" aria-pressed="true">Any system</button><button type="button" data-os="windows" aria-pressed="false">Windows</button><button type="button" data-os="macos" aria-pressed="false">Mac</button><button type="button" data-os="linux" aria-pressed="false">Linux</button></div>
+<label class="sort">Sort <select id="sort"><option value="">Best match</option><option value="stars">Most stars</option><option value="updated">Recently updated</option><option value="name">Name</option></select></label></div>
+</div>
+<p id="count" class="shown" aria-live="polite">{n} applications</p>
 <div class="grid" id="grid">
-"#,
-        apps.len()
+"#
     );
     for a in apps {
         body.push_str(&card(index, a));
@@ -1495,12 +1745,10 @@ fn home(index: &Index) -> String {
         body,
         r#"</div>
 <div id="none" class="empty" hidden><h3>Nothing found</h3><p>Try what the software does, like “search” or “terminal”, or <a {TO_REPO} href="{REPO}/issues/new">suggest an application</a>.</p></div>
-</div>
 </section>
-{}{}{SEARCH_DATA}{}</script>
+{}{SEARCH_DATA}{}</script>
 "#,
         star_history(),
-        get_panel(),
         search_data(index)
     );
     // Who makes Rustyard, so search engines connect the names to it.
@@ -1519,19 +1767,6 @@ fn home(index: &Index) -> String {
         "Free, open-source app store for apps written in Rust. Find Rust alternatives to VS Code, grep or Postman and install them on Windows, macOS and Linux.",
         "",
         &body,
-    )
-}
-
-/// The relation as a short tag: the dot or ring and its name, with what it
-/// means on hover, like the app's tag.
-fn relation_tag(r: Relation) -> String {
-    let (class, meaning) = match r {
-        Relation::Direct => ("direct", "Same job, same way of working."),
-        Relation::Partial => ("partial", "Overlaps, but works differently."),
-    };
-    format!(
-        r#"<span class="rel {class}" title="{meaning}"><span class="mark" aria-hidden="true"></span><strong>{}</strong></span>"#,
-        esc(r.label())
     )
 }
 
@@ -1824,7 +2059,7 @@ fn app_page(index: &Index, app: &App) -> String {
         );
     }
     if m.kind == Kind::Application {
-        body.push_str(get_panel());
+        body.push_str(&get_panel());
     }
 
     let path = format!("apps/{}/", app.id());
@@ -1994,7 +2229,7 @@ fn alternatives_page(
             esc(&inc.aliases.join(", "))
         );
     }
-    body.push_str(get_panel());
+    body.push_str(&get_panel());
     let path = format!("alternatives/{}/", inc.id);
     let items: Vec<Value> = found
         .iter()
@@ -2100,10 +2335,12 @@ fn alternatives_index(index: &Index) -> String {
     )
 }
 
-fn get_page(index: &Index) -> String {
+/// Rustyard's own file for each kind of computer, from its newest release
+/// in the index, or the release page when a file is missing.
+fn rustyard_downloads(index: &Index) -> Vec<(Platform, String)> {
     let releases = format!("{REPO}/releases/latest");
     let assets = index.rustyard.as_ref().map(|r| r.assets.as_slice()).unwrap_or_default();
-    let found: Vec<(Platform, String)> = Platform::TARGETS
+    Platform::TARGETS
         .into_iter()
         // One Mac app fits both kinds.
         .filter(|p| p.os != Os::Macos || p.arch == Arch::Aarch64)
@@ -2121,7 +2358,12 @@ fn get_page(index: &Index) -> String {
                 .map_or(releases.clone(), |a| a.url.clone());
             (p, url)
         })
-        .collect();
+        .collect()
+}
+
+fn get_page(index: &Index) -> String {
+    let releases = format!("{REPO}/releases/latest");
+    let found = rustyard_downloads(index);
     let body = format!(
         r#"<section class="get-hero">
 <img src="/logo.png" width="96" height="96" alt="">
@@ -2138,6 +2380,7 @@ fn get_page(index: &Index) -> String {
 <p>Like the idea? If you have a GitHub account, <a {TO_REPO} href="{REPO}">give Rustyard a star</a>.{}</p>
 </div>
 <p class="hint center"><a {TO_REPO} href="{}">All files and checksums</a></p>
+<p class="hint center safe">{SAFETY}</p>
 "#,
         download_buttons(&found),
         own_stars()
@@ -2240,7 +2483,9 @@ mod tests {
         for (path, html) in &pages {
             for link in html.split("href=\"/").skip(1) {
                 let link = link.split('"').next().unwrap().split(['#', '?']).next().unwrap();
-                let known = paths.contains(link) || ["style.css", "favicon.png"].contains(&link);
+                let known = paths.contains(link)
+                    || ["style.css", "favicon.png"].contains(&link)
+                    || FILES.iter().any(|(name, _)| *name == link);
                 assert!(known, "{path} links to /{link}");
             }
         }
@@ -2289,7 +2534,14 @@ mod tests {
         for p in Platform::TARGETS {
             assert!(download(app, p).is_some(), "RustDesk for {p}");
         }
-        for (path, html) in pages(&index) {
+        for (path, mut html) in pages(&index) {
+            if path.is_empty() {
+                for os in Os::ALL {
+                    if let Some(cmd) = install_command(os) {
+                        html = html.replace(&esc(cmd), "");
+                    }
+                }
+            }
             assert!(
                 !html.contains("rustyard install") && !html.contains("brew install"),
                 "{path}"
@@ -2337,8 +2589,153 @@ mod tests {
                 app.id()
             );
         }
-        assert!(html.contains(r#"<section id="swaps" class="shelf">"#));
-        assert!(html.contains(r#"href="/apps/zed/"><s class="partial">VS Code</s><strong>Zed</strong>"#));
+        assert!(html.contains(r#"<section id="swaps" class="shelf wrap">"#));
+        let vscode = html
+            .split(r#"<a class="swap" href="/alternatives/vscode/"><strong>VS Code</strong>"#)
+            .nth(1)
+            .expect("VS Code is the first program to find by");
+        let row = vscode.split("</a>").next().unwrap();
+        assert!(row.contains("Zed"), "{row}");
+        assert_eq!(html.matches(r#"<a class="swap""#).count(), SWAP_ROWS);
+    }
+
+    #[test]
+    fn the_front_page_has_the_yard_layout() {
+        let index = Index::parse(bundled().as_bytes()).unwrap();
+        let html = home(&index);
+        let n = index.apps.len();
+        assert!(html.contains(&format!(
+            r#"There’s a <span class="rust"><img class="r" src="{}" width="106" height="106" alt="R">ust</span> alternative for that.</h1>"#,
+            asset("art/rust-r.svg")
+        )));
+        assert!(html.contains(&format!(r#"<img class="band" src="{}""#, asset("art/band.svg"))));
+        assert!(html.contains(r#"<input class="sr" type="radio" name="system" id="get-macos" checked>"#));
+        assert!(html.contains("<code>brew install --cask rustyardorg/tap/rustyard</code>"));
+        assert!(html.contains("<code>nix profile install github:rustyardorg/rustyard</code>"));
+        assert!(
+            !html.contains(r#"class="cmd windows""#),
+            "Windows has no command to copy"
+        );
+        let version = format!("v{}", rustyard_version(&index));
+        assert!(html.contains(&format!(
+            r#"<p class="note macos">Free and open source · {version} · macOS 11 or later</p>"#
+        )));
+        assert!(html.contains(&format!(r##"<a class="browse" href="#apps">or browse {n} apps"##)));
+        assert!(html.contains(&format!(r#"<span class="v green">{version}</span>"#)));
+        let hero = &html[html.find(r#"class="hero""#).unwrap()..html.find(r#"<img class="band""#).unwrap()];
+        for gone in [
+            r#"class="search""#,
+            r#"class="badges""#,
+            r#"class="safe""#,
+            "In the store today",
+        ] {
+            assert!(!hero.contains(gone), "the hero is about the download: {gone}");
+        }
+        for theme in ["light", "dark"] {
+            assert!(hero.contains(&format!(
+                r#"<img class="{theme}" src="{}""#,
+                asset(&format!("art/store-{theme}.webp"))
+            )));
+        }
+        let catalog = &html[html.find(r#"<section id="apps""#).unwrap()..];
+        assert!(catalog.contains(r#"<input id="q" name="q" type="search""#));
+        assert!(html.contains(&format!(
+            r#"<span class="big">{}</span><span>programs with a Rust alternative</span>"#,
+            replaced_programs(&index)
+        )));
+        assert!(html.contains(&format!(
+            r#"srcset="{}"><img src="{}""#,
+            asset("art/hero.png"),
+            asset("art/hero.gif")
+        )));
+        assert!(html.contains(r#"loading="lazy" decoding="async" alt="Containers labelled"#));
+        assert!(html.contains("<h2 id=\"apps-title\">The catalog,<br><span>filtered your way.</span></h2>"));
+        for c in ["d-orange", "d-rust", "d-char"] {
+            assert!(html.contains(&format!(r#"<a class="card {c}""#)), "{c}");
+        }
+        let hero = html.find(r#"class="hero""#).unwrap();
+        let stats = html.find(r#"class="stats shelf wrap""#).unwrap();
+        let see = html.find(r#"class="see shelf wrap""#).unwrap();
+        let swaps = html.find(r#"id="swaps""#).unwrap();
+        let catalog = html.find(r#"id="apps""#).unwrap();
+        assert!(hero < stats && stats < see && see < swaps && swaps < catalog);
+        let below_hero = &html[html.find(r#"<img class="band""#).unwrap()..html.find(r#"<section id="apps""#).unwrap()];
+        let sections: Vec<&str> = below_hero.split("<section ").skip(1).collect();
+        assert_eq!(sections.len(), 3);
+        for section in sections {
+            let class = section.split("class=\"").nth(1).unwrap().split('"').next().unwrap();
+            assert!(
+                class.split(' ').any(|c| c == "shelf"),
+                "site.js hides only shelves while the visitor types: {class}"
+            );
+        }
+        assert!(html.contains(&format!(r#"<p class="safe">{SAFETY}</p>"#)));
+        for os in ["windows", "linux"] {
+            assert!(
+                html.contains(&format!(r#"<a class="button big {os}" href="/get/">"#)),
+                "{os} has a build for each processor, so /get/ picks one"
+            );
+        }
+    }
+
+    #[test]
+    fn a_card_shows_a_tag_with_a_prefix_as_published() {
+        assert_eq!(card_version("v1.2.3"), "v1.2.3");
+        assert_eq!(card_version("1.2.3"), "v1.2.3");
+        assert_eq!(card_version("rust-v0.179.0"), "rust-v0.179.0");
+        assert_eq!(card_version("@biomejs/biome@2.6.11"), "@biomejs/biome@2.6.11");
+        assert_eq!(card_version("cargo-nextest-0.9.154"), "cargo-nextest-0.9.154");
+    }
+
+    #[test]
+    fn every_page_says_what_it_keeps_and_downloads_say_what_is_checked() {
+        let index = Index::parse(bundled().as_bytes()).unwrap();
+        for (path, html) in pages(&index) {
+            assert!(html.contains(&format!("<p>{PRIVACY}</p>")), "{path}");
+            assert!(
+                html.contains(&format!("<script src=\"{}\"></script>", asset("theme.js"))),
+                "{path} sets the theme before it draws"
+            );
+            assert!(html.contains(r#"<button class="theme-toggle" type="button""#), "{path}");
+            if path.is_empty() || path == "get/" {
+                assert!(html.contains(SAFETY), "{path}");
+            }
+        }
+    }
+
+    #[test]
+    fn fonts_and_pictures_are_served_from_the_site_by_their_contents() {
+        let index = Index::parse(bundled().as_bytes()).unwrap();
+        let css = stylesheet();
+        for url in css.split("url(\"").skip(1) {
+            let url = url.split('"').next().unwrap();
+            let name = url.trim_start_matches('/').split('?').next().unwrap();
+            let (_, bytes) = FILES
+                .iter()
+                .find(|(n, _)| *n == name)
+                .unwrap_or_else(|| panic!("{url}"));
+            assert_eq!(url, versioned(name, bytes), "{name}");
+        }
+        for (path, html) in pages(&index) {
+            assert!(html.contains("font-src 'self';"), "{path}");
+            for font in ["fonts/Geist-Regular.woff2", "fonts/Geist-SemiBold.woff2"] {
+                assert!(
+                    html.contains(&format!(
+                        r#"<link rel="preload" href="{}" as="font" type="font/woff2" crossorigin>"#,
+                        asset(font)
+                    )),
+                    "{path} {font}"
+                );
+                assert!(css.contains(&asset(font)), "{font}");
+            }
+            for src in html.split(" src=\"/").skip(1) {
+                let name = src.split(['"', '?']).next().unwrap();
+                let served = FILES.iter().any(|(n, _)| *n == name)
+                    || ["favicon.png", "logo.png", "site.js", "theme.js"].contains(&name)
+                    || name.starts_with("icons/");
+                assert!(served, "{path} shows /{name}");
+            }
+        }
     }
 
     #[test]
@@ -2351,7 +2748,9 @@ mod tests {
                 "{path}"
             );
             assert!(
-                html.contains(&format!(r#"made by <a href="/about/">{names}</a>"#)),
+                html.contains(&format!(
+                    r#"A team effort by <a href="/about/">{names}</a>. Not affiliated with the Rust Foundation."#
+                )),
                 "{path}"
             );
         }
@@ -2377,7 +2776,7 @@ mod tests {
     #[test]
     fn the_get_page_offers_the_windows_installer_the_site_serves() {
         let index = Index::parse(bundled().as_bytes()).unwrap();
-        let (name, script) = STATIC_FILES.iter().find(|(n, _)| *n == "install.ps1").unwrap();
+        let (name, script) = FILES.iter().find(|(n, _)| *n == "install.ps1").unwrap();
         assert_eq!(format!("{SITE}/{name}"), "https://rustyard.store/install.ps1");
         let script = std::str::from_utf8(script).unwrap();
         assert!(INSTALL_LINE.contains(&format!("{SITE}/{name}")));
