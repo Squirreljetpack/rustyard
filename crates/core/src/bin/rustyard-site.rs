@@ -1158,14 +1158,10 @@ fn star_history() -> String {
 fn layout(title: &str, description: &str, path: &str, body: &str) -> String {
     let (title, description) = (esc(title), esc(description));
     let count = own_stars().map(|n| format!(", {} stars", stars(n))).unwrap_or_default();
-    let nav_count = own_stars()
-        .map(|n| {
-            format!(
-                r#"<span class="n"><span class="st" aria-hidden="true">★</span>{}</span>"#,
-                stars(n)
-            )
-        })
-        .unwrap_or_default();
+    let nav_count = format!(
+        r#"<span class="n"><span class="st" aria-hidden="true">★</span>{}</span>"#,
+        own_stars().map(stars).unwrap_or_default()
+    );
     let footer_count = own_stars()
         .map(|n| format!(r#"<span class="st" aria-hidden="true">★</span> {} · "#, stars(n)))
         .unwrap_or_default();
@@ -1678,15 +1674,56 @@ fn stats(index: &Index, apps: usize) -> String {
 
 /// What Rustyard does, beside the animation from the README. The still
 /// picture stands in for it when the visitor asks for less motion.
-/// The store window beside the front page's search: the most starred
-/// all-Rust apps, those with a logo first, each linking to its page.
-fn popular(index: &Index, apps: usize) -> String {
-    let mut top: Vec<&App> = index.apps.iter().filter(|a| !a.partial_rust()).collect();
-    top.sort_by_key(|a| (!tile(a).starts_with("<img"), std::cmp::Reverse(a.meta.stars)));
+/// How many of the most starred apps the store window picks from.
+const POPULAR_POOL: usize = 24;
+/// How many apps the store window shows.
+const POPULAR_SHOWN: usize = 6;
+
+/// Days since 1970-01-01 in UTC, so the store window changes once a day.
+fn today() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() / 86_400)
+}
+
+/// A few of the most starred all-Rust apps with a logo and a program they
+/// replace, a different few each `day`, most starred first.
+fn popular_picks(index: &Index, day: u64) -> Vec<&App> {
+    let mut pool: Vec<&App> = index
+        .apps
+        .iter()
+        .filter(|a| !a.partial_rust() && !replaces(index, a).is_empty())
+        .collect();
+    pool.sort_by_key(|a| (!tile(a).starts_with("<img"), std::cmp::Reverse(a.meta.stars)));
+    pool.truncate(POPULAR_POOL);
+    let mut seed = day;
+    let shown = POPULAR_SHOWN.min(pool.len());
+    for i in 0..shown {
+        let j = i + (splitmix64(&mut seed) % (pool.len() - i) as u64) as usize;
+        pool.swap(i, j);
+    }
+    pool.truncate(shown);
+    pool.sort_by_key(|a| std::cmp::Reverse(a.meta.stars));
+    pool
+}
+
+/// The next number from SplitMix64, a small seeded generator that gives
+/// the same picks for the same day on every build.
+fn splitmix64(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+/// The store window beside the front page's search: today's picks from the
+/// most starred apps, each linking to its page.
+fn popular(index: &Index, apps: usize, day: u64) -> String {
     let mut out = format!(
-        r##"<section class="window rust-5" aria-labelledby="popular-title"><div class="window-head"><h2 id="popular-title">Most starred in the store</h2><a href="#apps">See all {apps}</a></div><ul class="popular">"##
+        r##"<section class="window rust-5" aria-labelledby="popular-title"><div class="window-head"><h2 id="popular-title">Popular picks today</h2><a href="#apps">See all {apps}</a></div><ul class="popular">"##
     );
-    for app in top.into_iter().take(6) {
+    for app in popular_picks(index, day) {
         let old = replaces(index, app);
         let _ = write!(
             out,
@@ -1757,7 +1794,7 @@ fn home(index: &Index) -> String {
         rust_r = asset("art/rust-r.svg"),
         search = icon("search"),
         arrow = icon("arrow"),
-        popular = popular(index, n),
+        popular = popular(index, n, today()),
         band = asset("art/band.svg"),
         stats = stats(index, n),
         see = see_it(index),
@@ -2688,8 +2725,9 @@ mod tests {
         for gone in [r#"class="install""#, r#"class="badges""#, r#"class="safe""#] {
             assert!(!hero.contains(gone), "{gone}");
         }
+        assert!(hero.contains("Popular picks today"));
         let window = hero.split(r#"<ul class="popular">"#).nth(1).unwrap();
-        assert_eq!(window.matches("<li>").count(), 6);
+        assert_eq!(window.matches("<li>").count(), POPULAR_SHOWN);
         assert!(window.contains(r##"<a class="button" href="#app">Oxidize"##));
         let app = &html[html.find(r#"<section id="app""#).unwrap()..html.find(r#"id="swaps""#).unwrap()];
         assert!(
@@ -2753,6 +2791,38 @@ mod tests {
     }
 
     #[test]
+    fn the_store_window_picks_popular_apps_that_change_by_day() {
+        let index = Index::parse(bundled().as_bytes()).unwrap();
+        let ids = |day| {
+            popular_picks(&index, day)
+                .iter()
+                .map(|a| a.id().to_string())
+                .collect::<Vec<_>>()
+        };
+        let mut pool: Vec<&App> = index
+            .apps
+            .iter()
+            .filter(|a| !a.partial_rust() && !replaces(&index, a).is_empty())
+            .collect();
+        pool.sort_by_key(|a| (!tile(a).starts_with("<img"), std::cmp::Reverse(a.meta.stars)));
+        let pool: Vec<String> = pool.iter().take(POPULAR_POOL).map(|a| a.id().to_string()).collect();
+        let today = ids(20_440);
+        assert_eq!(today, ids(20_440), "the same day gives the same picks");
+        assert_eq!(today.len(), POPULAR_SHOWN);
+        assert!(
+            today.iter().all(|id| pool.contains(id)),
+            "picks come from the most starred"
+        );
+        let mut unique = today.clone();
+        unique.dedup();
+        assert_eq!(unique.len(), POPULAR_SHOWN, "no app twice");
+        assert!(
+            (20_441..20_448).any(|day| ids(day) != today),
+            "the picks change over a week"
+        );
+    }
+
+    #[test]
     fn a_card_shows_a_tag_with_a_prefix_as_published() {
         assert_eq!(card_version("v1.2.3"), "v1.2.3");
         assert_eq!(card_version("1.2.3"), "v1.2.3");
@@ -2771,6 +2841,10 @@ mod tests {
                 "{path} sets the theme before it draws"
             );
             assert!(html.contains(r#"<button class="theme-toggle" type="button""#), "{path}");
+            assert!(
+                html.contains(r#"<span class="n"><span class="st" aria-hidden="true">★</span>"#),
+                "{path} shows a star in the header even without a count"
+            );
             if path.is_empty() || path == "get/" {
                 assert!(html.contains(SAFETY), "{path}");
             }
