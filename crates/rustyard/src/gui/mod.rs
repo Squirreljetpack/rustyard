@@ -12,6 +12,7 @@ mod settings;
 mod sidebar;
 mod smooth;
 mod style;
+mod takeover;
 
 use iced::widget::{
     Column, Space, button, checkbox, column, container, image as img, mouse_area, opaque, radio, rich_text, row,
