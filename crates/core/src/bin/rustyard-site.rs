@@ -1221,10 +1221,10 @@ fn layout(title: &str, description: &str, path: &str, body: &str) -> String {
 <main id="main">
 {body}</main>
 <footer class="bottom">
-<img class="wordmark" src="{wordmark}" width="474" height="94" alt="">
+<div class="yard"><img class="wordmark" src="{wordmark}" width="474" height="94" alt=""></div>
 <div class="bottom-in">
-<div class="row"><a class="pill" {TO_REPO} href="{REPO}">{footer_count}MIT licensed, open source</a><a class="gh-button" {TO_REPO} href="{REPO}" aria-label="Rustyard on GitHub">{gh}</a></div>
-<div class="row"><div class="credit"><p>A team effort by <a href="/about/">{authors}</a>. Not affiliated with the Rust Foundation.</p><p>{PRIVACY}</p></div><nav aria-label="Footer"><a href="/#apps">Apps</a><a href="/alternatives/">Alternatives</a>{links}</nav></div>
+<div class="row"><p>A team effort by <a href="/about/">{authors}</a>. Not affiliated with the Rust Foundation.</p><nav aria-label="Footer"><a href="/#apps">Apps</a><a href="/alternatives/">Alternatives</a>{links}</nav></div>
+<div class="row"><p class="quiet">{PRIVACY}</p><div class="repo"><a class="pill" {TO_REPO} href="{REPO}">{footer_count}MIT licensed, open source</a><a class="gh-button" {TO_REPO} href="{REPO}" aria-label="Rustyard on GitHub">{gh}</a></div></div>
 </div>
 </footer>
 </body>
@@ -2765,7 +2765,7 @@ mod tests {
     fn every_page_says_what_it_keeps_and_downloads_say_what_is_checked() {
         let index = Index::parse(bundled().as_bytes()).unwrap();
         for (path, html) in pages(&index) {
-            assert!(html.contains(&format!("<p>{PRIVACY}</p>")), "{path}");
+            assert!(html.contains(&format!(r#"<p class="quiet">{PRIVACY}</p>"#)), "{path}");
             assert!(
                 html.contains(&format!("<script src=\"{}\"></script>", asset("theme.js"))),
                 "{path} sets the theme before it draws"
