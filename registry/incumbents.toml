@@ -1343,3 +1343,13 @@ id = "playnite"
 name = "Playnite"
 apps = ["Playnite"]
 os = ["windows"]
+
+[[incumbent]]
+id = "aria2"
+name = "aria2"
+commands = ["aria2c"]
+
+[[incumbent]]
+id = "axel"
+name = "Axel"
+commands = ["axel"]
