@@ -19,3 +19,13 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# Debug builds keep file and line numbers for our own code, which is what
+# backtraces need, and no debug info for dependencies. Full debug info made a
+# 345 MB PDB and a 3 GB target directory on Windows. To inspect variables in a
+# debugger, build with CARGO_PROFILE_DEV_DEBUG=full.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
