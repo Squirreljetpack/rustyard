@@ -234,7 +234,7 @@ const THEME_JS: &[u8] = include_bytes!("../../../../site/theme.js");
 
 /// Fonts and pictures the pages and the stylesheet load, each served at a
 /// versioned address (see [`asset`]).
-const FILES: [(&str, &[u8]); 18] = [
+const FILES: [(&str, &[u8]); 14] = [
     ("install.ps1", INSTALL_PS1),
     (
         "fonts/Geist-Regular.woff2",
@@ -267,23 +267,7 @@ const FILES: [(&str, &[u8]); 18] = [
         "art/dissolve-orange.svg",
         include_bytes!("../../../../site/art/dissolve-orange.svg"),
     ),
-    (
-        "art/dissolve-rust.svg",
-        include_bytes!("../../../../site/art/dissolve-rust.svg"),
-    ),
-    (
-        "art/dissolve-char.svg",
-        include_bytes!("../../../../site/art/dissolve-char.svg"),
-    ),
     ("art/rust-r.svg", include_bytes!("../../../../site/art/rust-r.svg")),
-    (
-        "art/store-light.webp",
-        include_bytes!("../../../../site/art/store-light.webp"),
-    ),
-    (
-        "art/store-dark.webp",
-        include_bytes!("../../../../site/art/store-dark.webp"),
-    ),
     ("art/hero.gif", include_bytes!("../../../../docs/assets/hero.gif")),
     ("art/hero.png", include_bytes!("../../../../docs/assets/hero.png")),
 ];
@@ -1159,7 +1143,7 @@ fn star_history() -> String {
     let since = moment(times[0], 400 * 86_400);
     format!(
         r#"<section class="stars-history wrap" aria-labelledby="stars-title">
-<div><h2 id="stars-title">Free, open source, built in the open.</h2><p>Desktop app, CLI, MCP server and public API, all MIT licensed. If Rustyard found you something good, a star helps the next person find it.</p><a class="button big" {TO_REPO} href="{REPO}">{gh}Star on GitHub<span class="n"><span class="st" aria-hidden="true">★</span> {n}</span></a><p class="links"><a href="/get/">Download</a>{links}</p></div>
+<div><h2 id="stars-title">Free, open source, built in the open.</h2><p>MIT licensed. If Rustyard found you something good, a star helps others find it.</p><a class="button big" {TO_REPO} href="{REPO}">{gh}Star on GitHub<span class="n"><span class="st" aria-hidden="true">★</span> {n}</span></a><p class="links"><a href="/get/">Download</a>{links}</p></div>
 <figure><figcaption><strong>Star history</strong><span>{n} stars since {since}</span></figcaption>{chart}</figure>
 </section>
 "#,
@@ -1321,13 +1305,15 @@ fn card(index: &Index, app: &App) -> String {
     card_replacing(app, &replaces(index, app), all_direct)
 }
 
-/// The pixel dissolve along a card's top edge: orange, rust or charcoal by
-/// category, as the containers in the yard are painted.
-fn dissolve(category: Option<&str>) -> &'static str {
-    match category {
-        Some("productivity" | "data") => "d-rust",
-        Some("terminal" | "system") => "d-char",
-        _ => "d-orange",
+/// How strongly a card's pixel top is coloured: five steps by how much of
+/// the app's code is Rust, so the more Rust, the more orange.
+fn rust_shade(percent: u8) -> &'static str {
+    match percent {
+        95.. => "rust-5",
+        85..=94 => "rust-4",
+        70..=84 => "rust-3",
+        50..=69 => "rust-2",
+        _ => "rust-1",
     }
 }
 
@@ -1364,7 +1350,7 @@ fn card_replacing(app: &App, old: &[String], direct: bool) -> String {
     format!(
         r#"<a class="card {dissolve}" href="/apps/{id}/" data-id="{id}" data-stars="{n}" data-updated="{updated}" data-name="{sort}" data-os="{os}" data-category="{cat}"><span class="card-top">{tile}{fit}</span><span class="what"><strong>{name}{flag}</strong><span class="for">for {struck}{old}</s>.</span><span class="about">{about}</span></span><span class="meta">{stars}{rust}{ver}</span></a>
 "#,
-        dissolve = dissolve(app.manifest.category.as_deref()),
+        dissolve = rust_shade(app.meta.rust_percent),
         id = esc(app.id()),
         n = app.meta.stars,
         updated = esc(updated.unwrap_or_default()),
@@ -1550,11 +1536,17 @@ fn install_systems(os: Os) -> String {
 /// download, the command that installs it and what it runs on. A system
 /// with a build for each kind of processor goes to /get/, which picks the
 /// one for the visitor's computer.
-fn install_cta(index: &Index, apps: usize) -> String {
+fn install_cta(index: &Index, badges: &str) -> String {
     let systems = [(Os::Macos, "macOS"), (Os::Windows, "Windows"), (Os::Linux, "Linux")];
     let files = rustyard_downloads(index);
     let version = esc(rustyard_version(index));
-    let (mut radios, mut labels, mut links, mut rest) = (String::new(), String::new(), String::new(), String::new());
+    let (mut radios, mut labels, mut links, mut cmds, mut notes) = (
+        String::new(),
+        String::new(),
+        String::new(),
+        String::new(),
+        String::new(),
+    );
     for (i, (os, name)) in systems.iter().enumerate() {
         let key = os.key();
         let checked = if i == 0 { " checked" } else { "" };
@@ -1562,7 +1554,11 @@ fn install_cta(index: &Index, apps: usize) -> String {
             radios,
             r#"<input class="sr" type="radio" name="system" id="get-{key}"{checked}>"#
         );
-        let _ = write!(labels, r#"<label for="get-{key}">{name}</label>"#);
+        let _ = write!(
+            labels,
+            r#"<label for="get-{key}" title="Switch to {name}">{}<span class="sr">{name}</span></label>"#,
+            os_icon(*os)
+        );
         let builds: Vec<&String> = files.iter().filter(|(p, _)| p.os == *os).map(|(_, u)| u).collect();
         let url = match builds.as_slice() {
             [only] => (*only).clone(),
@@ -1575,19 +1571,24 @@ fn install_cta(index: &Index, apps: usize) -> String {
         };
         let _ = write!(
             links,
-            r#"<a class="button big {key}" {told}href="{}">{}Download for {name}</a>"#,
+            r#"<a class="button big {key}" {told}href="{}">{}Download for<span class="sr"> {name}</span>{}</a>"#,
             esc(&url),
-            icon("download")
+            icon("download"),
+            os_icon(*os)
         );
-        if let Some(cmd) = install_command(*os) {
+        let cmd = match os {
+            Os::Windows => Some(INSTALL_LINE),
+            _ => install_command(*os),
+        };
+        if let Some(cmd) = cmd {
             let _ = write!(
-                rest,
+                cmds,
                 r#"<p class="cmd {key}"><span aria-hidden="true">$</span><code>{}</code></p>"#,
                 esc(cmd)
             );
         }
         let _ = write!(
-            rest,
+            notes,
             r#"<p class="note {key}">Free and open source · v{version} · {}</p>"#,
             esc(&install_systems(*os))
         );
@@ -1595,11 +1596,24 @@ fn install_cta(index: &Index, apps: usize) -> String {
     format!(
         r##"<fieldset class="install"><legend class="sr">Download Rustyard for</legend>{radios}
 <div class="seg">{labels}</div>
-<div class="go">{links}<a class="browse" href="#apps">or browse {apps} apps{arrow}</a></div>
-{rest}</fieldset>
-"##,
-        arrow = icon("arrow"),
+<div class="go">{links}</div>
+{cmds}{badges}{notes}</fieldset>
+"##
     )
+}
+
+fn os_icon(os: Os) -> &'static str {
+    match os {
+        Os::Macos => {
+            r#"<svg class="os" viewBox="0 0 24 24" aria-hidden="true"><path d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"/></svg>"#
+        }
+        Os::Windows => {
+            r#"<svg class="os" viewBox="0 0 24 24" aria-hidden="true"><path d="M0 3.449 9.75 2.1v9.451H0m10.949-9.602L24 0v11.4H10.949M0 12.6h9.75v9.451L0 20.699M10.949 12.6H24V24l-12.9-1.801"/></svg>"#
+        }
+        Os::Linux => {
+            r#"<svg class="os" viewBox="0 0 24 24" aria-hidden="true"><path fill-rule="evenodd" d="M5.2 15.2a6.8 7.6 0 1 0 13.6 0a6.8 7.6 0 1 0-13.6 0zM8 16.6a4 4.8 0 1 0 8 0a4 4.8 0 1 0-8 0zM7.2 7a4.8 4.8 0 1 0 9.6 0a4.8 4.8 0 1 0-9.6 0zM9.2 6.4a1.1 1.1 0 1 0 2.2 0a1.1 1.1 0 1 0-2.2 0zM12.6 6.4a1.1 1.1 0 1 0 2.2 0a1.1 1.1 0 1 0-2.2 0zM10.8 8.5h2.4L12 10z"/><path d="M4.8 22.6a3.2 1.4 0 1 0 6.4 0a3.2 1.4 0 1 0-6.4 0zM12.8 22.6a3.2 1.4 0 1 0 6.4 0a3.2 1.4 0 1 0-6.4 0z"/></svg>"#
+        }
+    }
 }
 
 /// One README-style badge: a dark label and a coloured value.
@@ -1658,22 +1672,51 @@ fn stats(index: &Index, apps: usize) -> String {
             stars(n)
         );
     }
-    out.push_str("</div>\n");
-    out.push_str(&badges(index, apps));
-    out.push_str("</section>\n");
+    out.push_str("</div></section>\n");
     out
 }
 
 /// What Rustyard does, beside the animation from the README. The still
 /// picture stands in for it when the visitor asks for less motion.
-fn see_it() -> String {
+/// The store window beside the front page's search: the most starred
+/// all-Rust apps, those with a logo first, each linking to its page.
+fn popular(index: &Index, apps: usize) -> String {
+    let mut top: Vec<&App> = index.apps.iter().filter(|a| !a.partial_rust()).collect();
+    top.sort_by_key(|a| (!tile(a).starts_with("<img"), std::cmp::Reverse(a.meta.stars)));
+    let mut out = format!(
+        r##"<section class="window rust-5" aria-labelledby="popular-title"><div class="window-head"><h2 id="popular-title">Most starred in the store</h2><a href="#apps">See all {apps}</a></div><ul class="popular">"##
+    );
+    for app in top.into_iter().take(6) {
+        let old = replaces(index, app);
+        let _ = write!(
+            out,
+            r#"<li><a href="/apps/{id}/">{tile}<strong>{name}</strong><span class="for">for {old}</span>{flags}</a></li>"#,
+            flags = match flags(app) {
+                f if f.is_empty() => f,
+                f => format!(r#"<span class="flags">{}</span>"#, f.trim_start()),
+            },
+            id = esc(app.id()),
+            tile = tile(app),
+            name = esc(&app.manifest.name),
+            old = esc(old.first().map_or("", String::as_str)),
+        );
+    }
+    let _ = writeln!(
+        out,
+        r##"</ul><div class="window-foot"><p><strong>Oxidize your stack.</strong> Find a Rust alternative for every program you use.</p><a class="button" href="#app">Oxidize{}</a></div></section>"##,
+        icon("arrow")
+    );
+    out
+}
+
+fn see_it(index: &Index) -> String {
     format!(
-        r#"<section class="see shelf wrap" aria-labelledby="see-title">
-<div><h2 id="see-title">Swap the programs you use for Rust ones.</h2><p>Rustyard scans your computer, shows which programs have a Rust alternative and how closely each one replaces them, then installs it in one click, checked against its published checksum.</p><a class="more" href="/get/">Get Rustyard{arrow}</a></div>
+        r#"<section id="app" class="see shelf wrap" aria-labelledby="see-title">
+<div><h2 id="see-title">Or let the app do the looking.</h2><p>It finds the programs on your computer that have a Rust alternative and installs them in one click. Free, and optional.</p>{install}</div>
 <picture><source media="(prefers-reduced-motion: reduce)" srcset="{still}"><img src="{gif}" width="800" height="400" loading="lazy" decoding="async" alt="Containers labelled VS Code, grep and TeamViewer flip to Zed, ripgrep and RustDesk, then come together as the Rustyard logo."></picture>
 </section>
 "#,
-        arrow = icon("arrow"),
+        install = install_cta(index, &badges(index, index.apps.len())),
         still = asset("art/hero.png"),
         gif = asset("art/hero.gif"),
     )
@@ -1691,33 +1734,33 @@ fn home(index: &Index) -> String {
     let n = apps.len();
     let cats = categories(index);
     let mut body = format!(
-        r#"<section class="hero" aria-labelledby="hero-title">
+        r##"<section class="hero" aria-labelledby="hero-title">
 <div class="hero-in wrap">
 <div class="pitch">
 <h1 id="hero-title">There’s a <span class="rust"><img class="r" src="{rust_r}" width="106" height="106" alt="R">ust</span> alternative for that.</h1>
-<p class="lede">Rustyard is a free app store for software written in Rust. It finds the programs on your computer that have a Rust alternative and installs them in one click.</p>
-{install}</div>
-<figure class="shot"><img class="light" src="{shot_light}" width="1600" height="1057" alt="The Rustyard app: the programs on this computer that have a Rust alternative, and the catalog of apps to install." fetchpriority="high"><img class="dark" src="{shot_dark}" width="1600" height="1057" alt="The Rustyard app: the programs on this computer that have a Rust alternative, and the catalog of apps to install." loading="lazy"></figure>
+<p class="lede">The Rustyard store has {n} free apps written in Rust, for Windows, Mac and Linux.</p>
+<form role="search" action="/" method="get" class="search">
+<label class="sr" for="q">Search by the program you use</label>
+{search}<input id="q" name="q" type="search" placeholder="Search a program you use, like VS Code" autocomplete="off" autofocus role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="suggest"><kbd aria-hidden="true">/</kbd>
+<ul id="suggest" class="suggest" role="listbox" aria-label="Matching apps" hidden></ul>
+</form>
+<p class="next"><a class="browse" href="#apps">Browse all {n} apps{arrow}</a><a class="app-link" href="#app"><img src="/favicon.png" width="18" height="18" alt="">Get the desktop app</a></p>
 </div>
+{popular}</div>
 <img class="band" src="{band}" width="1596" height="252" alt="">
 </section>
 {stats}{see}{swaps}<section id="apps" class="catalog wrap" aria-labelledby="apps-title">
 <h2 id="apps-title">The catalog,<br><span>filtered your way.</span></h2>
-<form role="search" action="/" method="get" class="search">
-<label class="sr" for="q">Search by the program you use</label>
-{search}<input id="q" name="q" type="search" placeholder="Search a program you use, like VS Code" autocomplete="off"><kbd aria-hidden="true">/</kbd>
-</form>
 <p class="safe">{SAFETY}</p>
 <div class="filters">
-<div class="chips" role="group" aria-label="Category"><button type="button" data-category="" aria-pressed="true">All<span class="n">{n}</span></button>"#,
+<div class="chips" role="group" aria-label="Category"><button type="button" data-category="" aria-pressed="true">All<span class="n">{n}</span></button>"##,
         rust_r = asset("art/rust-r.svg"),
         search = icon("search"),
-        install = install_cta(index, n),
-        shot_light = asset("art/store-light.webp"),
-        shot_dark = asset("art/store-dark.webp"),
+        arrow = icon("arrow"),
+        popular = popular(index, n),
         band = asset("art/band.svg"),
         stats = stats(index, n),
-        see = see_it(),
+        see = see_it(index),
         swaps = swaps(index),
     );
     for (c, count) in &cats {
@@ -1744,6 +1787,7 @@ fn home(index: &Index) -> String {
     let _ = write!(
         body,
         r#"</div>
+<p class="more-row"><button id="more" class="button big quiet" type="button" hidden>Show more</button></p>
 <div id="none" class="empty" hidden><h3>Nothing found</h3><p>Try what the software does, like “search” or “terminal”, or <a {TO_REPO} href="{REPO}/issues/new">suggest an application</a>.</p></div>
 </section>
 {}{SEARCH_DATA}{}</script>
@@ -2612,33 +2656,53 @@ mod tests {
         assert!(html.contains(r#"<input class="sr" type="radio" name="system" id="get-macos" checked>"#));
         assert!(html.contains("<code>brew install --cask rustyardorg/tap/rustyard</code>"));
         assert!(html.contains("<code>nix profile install github:rustyardorg/rustyard</code>"));
-        assert!(
-            !html.contains(r#"class="cmd windows""#),
-            "Windows has no command to copy"
-        );
+        for os in ["macos", "windows", "linux"] {
+            assert!(
+                html.contains(&format!(r#"<p class="cmd {os}">"#)),
+                "every system has a command, so switching never shifts the page"
+            );
+        }
+        assert!(html.contains(&format!("<code>{}</code>", esc(INSTALL_LINE))));
         let version = format!("v{}", rustyard_version(&index));
         assert!(html.contains(&format!(
             r#"<p class="note macos">Free and open source · {version} · macOS 11 or later</p>"#
         )));
-        assert!(html.contains(&format!(r##"<a class="browse" href="#apps">or browse {n} apps"##)));
         assert!(html.contains(&format!(r#"<span class="v green">{version}</span>"#)));
         let hero = &html[html.find(r#"class="hero""#).unwrap()..html.find(r#"<img class="band""#).unwrap()];
-        for gone in [
-            r#"class="search""#,
-            r#"class="badges""#,
-            r#"class="safe""#,
-            "In the store today",
-        ] {
-            assert!(!hero.contains(gone), "the hero is about the download: {gone}");
+        assert!(
+            hero.contains(r#"<input id="q" name="q" type="search""#),
+            "the hero is the store's search"
+        );
+        assert!(
+            hero.contains(r#"role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="suggest""#)
+        );
+        assert!(
+            hero.contains(r#"<ul id="suggest" class="suggest" role="listbox""#),
+            "matches drop down under the search"
+        );
+        assert!(hero.contains(&format!(r##"<a class="browse" href="#apps">Browse all {n} apps"##)));
+        assert!(
+            hero.contains(r##"<a class="app-link" href="#app">"##),
+            "the app is offered, not pushed"
+        );
+        for gone in [r#"class="install""#, r#"class="badges""#, r#"class="safe""#] {
+            assert!(!hero.contains(gone), "{gone}");
         }
-        for theme in ["light", "dark"] {
-            assert!(hero.contains(&format!(
-                r#"<img class="{theme}" src="{}""#,
-                asset(&format!("art/store-{theme}.webp"))
-            )));
-        }
-        let catalog = &html[html.find(r#"<section id="apps""#).unwrap()..];
-        assert!(catalog.contains(r#"<input id="q" name="q" type="search""#));
+        let window = hero.split(r#"<ul class="popular">"#).nth(1).unwrap();
+        assert_eq!(window.matches("<li>").count(), 6);
+        assert!(window.contains(r##"<a class="button" href="#app">Oxidize"##));
+        let app = &html[html.find(r#"<section id="app""#).unwrap()..html.find(r#"id="swaps""#).unwrap()];
+        assert!(
+            app.contains(r#"<fieldset class="install">"#),
+            "the app's download is with the app"
+        );
+        let badges = app.find(r#"<ul class="badges""#).unwrap();
+        assert!(
+            app.find(r#"<p class="cmd "#).unwrap() < badges
+                && badges < app.find(r#"<p class="note "#).unwrap()
+                && badges < app.find("</fieldset>").unwrap(),
+            "the badges sit between the install command and the version line"
+        );
         assert!(html.contains(&format!(
             r#"<span class="big">{}</span><span>programs with a Rust alternative</span>"#,
             replaced_programs(&index)
@@ -2650,9 +2714,19 @@ mod tests {
         )));
         assert!(html.contains(r#"loading="lazy" decoding="async" alt="Containers labelled"#));
         assert!(html.contains("<h2 id=\"apps-title\">The catalog,<br><span>filtered your way.</span></h2>"));
-        for c in ["d-orange", "d-rust", "d-char"] {
-            assert!(html.contains(&format!(r#"<a class="card {c}""#)), "{c}");
+        assert!(
+            html.contains(r#"<button id="more" class="button big quiet" type="button" hidden>Show more</button>"#),
+            "the catalog shows a page of apps at a time"
+        );
+        for card in html.split(r#"<a class="card "#).skip(1) {
+            assert!(card.starts_with("rust-"), "every card is shaded by its Rust share");
         }
+        assert_eq!(
+            [100, 95, 94, 85, 84, 70, 69, 50, 49, 0].map(rust_shade),
+            [
+                "rust-5", "rust-5", "rust-4", "rust-4", "rust-3", "rust-3", "rust-2", "rust-2", "rust-1", "rust-1"
+            ]
+        );
         let hero = html.find(r#"class="hero""#).unwrap();
         let stats = html.find(r#"class="stats shelf wrap""#).unwrap();
         let see = html.find(r#"class="see shelf wrap""#).unwrap();

@@ -5,6 +5,9 @@
 const ua = navigator.userAgent;
 const system = /Android|iPhone|iPad/.test(ua) ? "" : /Windows/.test(ua) ? "windows" : /Mac/.test(ua) ? "macos" : "linux";
 
+const mine = document.getElementById(`get-${system}`);
+if (mine) mine.checked = true;
+
 const input = document.getElementById("q");
 const data = document.getElementById("search-data");
 
@@ -35,6 +38,9 @@ function startCatalog() {
   const catChips = [...document.querySelectorAll(".filters [data-category]")];
   const osChips = [...document.querySelectorAll(".filters [data-os]")];
   const sort = document.getElementById("sort");
+  const more = document.getElementById("more");
+  const page = 24;
+  let limit = page;
   const all = [...grid.children];
   const cards = new Map(all.map((el) => {
     const old = el.querySelector(".what s");
@@ -44,6 +50,8 @@ function startCatalog() {
   let category = params.get("category") ?? "";
   let os = "";
   let index = null;
+  const suggest = document.getElementById("suggest");
+  let active = -1;
 
   const order = {
     stars: (a, b) => Number(b.dataset.stars) - Number(a.dataset.stars),
@@ -74,15 +82,75 @@ function startCatalog() {
       card.old.title = partial ? "Partial alternative: overlaps, but works differently." : "";
       shown.push(card.el);
     }
+    offer(query.trim(), shown.slice(0, 3), shown.length);
     if (order[sort?.value]) shown.sort(order[sort.value]);
-    grid.replaceChildren(...shown);
+    grid.replaceChildren(...shown.slice(0, limit));
     const n = shown.length;
     const typed = query.trim() !== "";
-    count.textContent = typed
+    const total = typed
       ? `${n === 1 ? "1 result" : `${n} results`} for “${query.trim()}”`
       : n === 1 ? "1 application" : `${n} applications`;
+    count.textContent = n > limit ? `Showing ${limit} of ${total}` : total;
+    if (more) {
+      more.hidden = n <= limit;
+      more.textContent = `Show ${Math.min(page, n - limit)} more`;
+    }
     none.hidden = n > 0;
     for (const s of shelves) s.hidden = typed;
+  };
+
+  // The best matches, dropped down under the search as the visitor types.
+  const options = () => [...(suggest?.children ?? [])];
+  const close = () => {
+    if (!suggest) return;
+    suggest.hidden = true;
+    input.setAttribute("aria-expanded", "false");
+    input.removeAttribute("aria-activedescendant");
+    active = -1;
+  };
+  const mark = (i) => {
+    const all = options();
+    if (!all.length) return;
+    active = (i + all.length) % all.length;
+    all.forEach((o, j) => o.setAttribute("aria-selected", String(j === active)));
+    input.setAttribute("aria-activedescendant", all[active].id);
+  };
+  const option = (id, href, ...parts) => {
+    const li = document.createElement("li");
+    li.id = id;
+    li.setAttribute("role", "option");
+    li.setAttribute("aria-selected", "false");
+    const a = document.createElement("a");
+    a.href = href;
+    a.tabIndex = -1;
+    a.append(...parts);
+    li.append(a);
+    return li;
+  };
+  const offer = (query, top, total) => {
+    if (!suggest) return;
+    if (!query || !index || document.activeElement !== input) return close();
+    const rows = top.map((el, i) => {
+      const tile = el.querySelector(".tile").cloneNode(true);
+      tile.removeAttribute("loading");
+      const text = document.createElement("span");
+      text.className = "text";
+      const what = document.createElement("span");
+      what.className = "for";
+      what.textContent = `for ${el.querySelector(".what s").textContent}`;
+      text.append(el.querySelector(".what strong").cloneNode(true), what);
+      return option(`suggest-${i}`, el.getAttribute("href"), tile, text);
+    });
+    const label = total ? `See all ${total === 1 ? "1 result" : `${total} results`}` : `Nothing found for “${query}”`;
+    const all = document.createElement("span");
+    all.className = "all";
+    all.textContent = label;
+    rows.push(option("suggest-all", "#apps", all));
+    suggest.replaceChildren(...rows);
+    suggest.hidden = false;
+    input.setAttribute("aria-expanded", "true");
+    active = -1;
+    input.removeAttribute("aria-activedescendant");
   };
 
   const remember = () => {
@@ -94,7 +162,19 @@ function startCatalog() {
     history.replaceState(null, "", url);
   };
 
+  const fresh = () => {
+    limit = page;
+    show();
+  };
+  more?.addEventListener("click", () => {
+    const next = grid.children.length;
+    limit += page;
+    show();
+    grid.children[next]?.focus({ preventScroll: true });
+  });
+
   const pick = (value) => {
+    limit = page;
     category = value;
     press(catChips, "category", category);
     remember();
@@ -103,7 +183,28 @@ function startCatalog() {
 
   input?.addEventListener("input", () => {
     remember();
-    show();
+    fresh();
+  });
+  input?.addEventListener("focus", show);
+  input?.addEventListener("blur", close);
+  input?.addEventListener("keydown", (e) => {
+    if (!suggest || suggest.hidden) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      mark(active + (e.key === "ArrowDown" ? 1 : -1));
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      close();
+    } else if (e.key === "Enter" && active >= 0) {
+      e.preventDefault();
+      options()[active].querySelector("a").click();
+    }
+  });
+  // Pressing a match must not blur the search first, or the list would
+  // close before the click lands.
+  suggest?.addEventListener("mousedown", (e) => e.preventDefault());
+  suggest?.addEventListener("click", (e) => {
+    if (e.target.closest('a[href="#apps"]')) close();
   });
   input?.form.addEventListener("submit", (e) => {
     e.preventDefault();
@@ -114,10 +215,10 @@ function startCatalog() {
     chip.addEventListener("click", () => {
       os = chip.dataset.os;
       press(osChips, "os", os);
-      show();
+      fresh();
     });
   }
-  sort?.addEventListener("change", show);
+  sort?.addEventListener("change", fresh);
   // The hero's category links filter in place instead of reloading, and
   // keyboard focus moves along to the filter they set.
   for (const link of document.querySelectorAll(".cats [data-category]")) {
@@ -141,6 +242,19 @@ function startCatalog() {
       show();
     },
   };
+}
+
+// How far the header has eased into its floating pill: 0 at the top of
+// the page, 1 after 120px of scroll, set at most once a frame.
+const header = document.querySelector(".top");
+if (header) {
+  let frame = 0;
+  const lift = () => {
+    frame = 0;
+    header.style.setProperty("--lift", Math.min(1, Math.max(0, scrollY / 120)).toFixed(3));
+  };
+  addEventListener("scroll", () => { frame ||= requestAnimationFrame(lift); }, { passive: true });
+  lift();
 }
 
 // "Dec 10, 2026" as "8 days ago", in the visitor's own time.
