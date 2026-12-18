@@ -11,6 +11,16 @@ rust-version.workspace = true
 name = "rustyard-registry"
 path = "src/bin/rustyard-registry.rs"
 
+# Only the website generator shrinks logos, so only it pulls in an image
+# decoder; the app (crates/rustyard) never turns this feature on.
+[[bin]]
+name = "rustyard-site"
+path = "src/bin/rustyard-site.rs"
+required-features = ["site"]
+
+[features]
+site = ["dep:image"]
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -22,6 +32,8 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 tar = { version = "0.4", default-features = false }
 lzma-rust2 = { version = "0", default-features = false, features = ["std", "xz", "optimization"] }
+# Same version and codecs as the GUI's, so a workspace build compiles it once.
+image = { version = "0.25", optional = true, default-features = false, features = ["png", "jpeg"] }
 
 [target.'cfg(windows)'.dependencies]
 # Start menu shortcuts (IShellLink). Already in the tree through iced.

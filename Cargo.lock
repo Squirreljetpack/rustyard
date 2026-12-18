@@ -3360,6 +3360,7 @@ version = "0.8.0"
 dependencies = [
  "dirs",
  "flate2",
+ "image",
  "lzma-rust2",
  "reqwest",
  "serde",

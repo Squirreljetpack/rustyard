@@ -12,15 +12,32 @@ use rustyard_core::platform::{Arch, Os, Platform};
 use rustyard_core::registry::{App, Incumbent, Index, normalize};
 use rustyard_core::version;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
+use std::io::Cursor;
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::LazyLock;
 
 const SITE: &str = "https://rustyard.store";
 const REPO: &str = "https://github.com/rustyardorg/rustyard";
 const GET: &str = "<p class=\"hint\">Rustyard installs these apps for you and keeps them up to date. <a href=\"/get/\">Get Rustyard</a>, it’s free.</p>\n";
 const SAFETY: &str = "Rustyard checks where software comes from, not what it does. Being open source or written in Rust does not make software safe.";
+
+const STYLE: &[u8] = include_bytes!("../../../../site/style.css");
+const SCRIPT: &[u8] = include_bytes!("../../../../site/site.js");
+
+/// A short name for some bytes, so a changed file gets a new URL.
+fn short_hash(bytes: &[u8]) -> String {
+    rustyard_core::net::hex(&Sha256::digest(bytes))[..16].to_string()
+}
+
+/// The stylesheet and script URLs carry a hash of their contents. Pages and
+/// these files are cached for different times; without it a visitor could
+/// get new pages with the old stylesheet after a deploy.
+static STYLE_URL: LazyLock<String> = LazyLock::new(|| format!("/style.css?v={}", short_hash(STYLE)));
+static SCRIPT_URL: LazyLock<String> = LazyLock::new(|| format!("/site.js?v={}", short_hash(SCRIPT)));
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -42,7 +59,8 @@ fn main() -> ExitCode {
 
 fn build(index: &Path, out: &Path) -> rustyard_core::Result<usize> {
     let index = Index::parse(&std::fs::read(index)?)?;
-    let pages = pages(&index);
+    let icons = fetch_icons(&index, out);
+    let pages = pages(&index, &icons);
     for (path, html) in &pages {
         let dir = out.join(path);
         std::fs::create_dir_all(&dir)?;
@@ -56,6 +74,7 @@ fn build(index: &Path, out: &Path) -> rustyard_core::Result<usize> {
     }
     map.push_str("</urlset>\n");
     let summary = llms(&index);
+    let not_found = not_found();
     let files: [(&str, &[u8]); 9] = [
         ("llms.txt", summary.as_bytes()),
         ("sitemap.xml", map.as_bytes()),
@@ -63,9 +82,9 @@ fn build(index: &Path, out: &Path) -> rustyard_core::Result<usize> {
             "robots.txt",
             b"User-agent: *\nAllow: /\nSitemap: https://rustyard.store/sitemap.xml\n",
         ),
-        ("404.html", NOT_FOUND.as_bytes()),
-        ("style.css", include_bytes!("../../../../site/style.css")),
-        ("site.js", include_bytes!("../../../../site/site.js")),
+        ("404.html", not_found.as_bytes()),
+        ("style.css", STYLE),
+        ("site.js", SCRIPT),
         ("logo.png", include_bytes!("../../../rustyard/assets/logo-256.png")),
         ("favicon.png", include_bytes!("../../../rustyard/assets/logo-64.png")),
         // The "R" of the headline, as the official vector so it stays sharp
@@ -81,8 +100,95 @@ fn build(index: &Path, out: &Path) -> rustyard_core::Result<usize> {
     Ok(pages.len())
 }
 
-const NOT_FOUND: &str = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Not found · Rustyard</title>\
-<link rel=\"stylesheet\" href=\"/style.css\"><main><h1>Nothing here.</h1><p><a href=\"/\">Search all applications</a></p></main></html>\n";
+fn not_found() -> String {
+    format!(
+        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Not found · Rustyard</title>\
+<link rel=\"stylesheet\" href=\"{}\"><main><h1>Nothing here.</h1><p><a href=\"/\">Search all applications</a></p></main></html>\n",
+        *STYLE_URL
+    )
+}
+
+/// Logos as served here: the registry's logo URL and the path of our copy.
+type Icons = BTreeMap<String, String>;
+
+/// Logos are shown at 44 CSS pixels; twice that stays sharp on high-density
+/// screens.
+const ICON_SIZE: u32 = 88;
+/// Logos are other people's files, so their size is capped before and while
+/// decoding them.
+const ICON_MAX_DOWNLOAD: u64 = 4 * 1024 * 1024;
+const ICON_MAX_SIDE: u32 = 4096;
+
+/// Shrink a downloaded logo to at most `ICON_SIZE` square (the page shows it
+/// whole, `object-fit: contain`) and encode it as a PNG.
+fn shrink_icon(bytes: &[u8]) -> Option<Vec<u8>> {
+    use image::{ImageReader, Limits, codecs::png, imageops::FilterType};
+    let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(ICON_MAX_SIDE);
+    limits.max_image_height = Some(ICON_MAX_SIDE);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    let mut img = reader.decode().ok()?;
+    if img.width() > ICON_SIZE || img.height() > ICON_SIZE {
+        img = img.resize(ICON_SIZE, ICON_SIZE, FilterType::Lanczos3);
+    }
+    // Most logos are opaque, often with an alpha channel all the same:
+    // dropping it saves a quarter of the pixels.
+    let rgba = img.to_rgba8();
+    let img = if rgba.pixels().any(|p| p[3] < 255) {
+        image::DynamicImage::ImageRgba8(rgba)
+    } else {
+        image::DynamicImage::ImageRgb8(img.to_rgb8())
+    };
+    let mut out = Vec::new();
+    let encoder = png::PngEncoder::new_with_quality(&mut out, png::CompressionType::Best, png::FilterType::Adaptive);
+    img.write_with_encoder(encoder).ok()?;
+    Some(out)
+}
+
+/// Fetch every logo once, shrink it and write it under `out/icons/` with a
+/// name from its contents, so it can be cached for good. A logo that cannot
+/// be fetched or read is left out, and its tile shows a letter instead.
+fn fetch_icons(index: &Index, out: &Path) -> Icons {
+    let urls: BTreeSet<&str> = index
+        .apps
+        .iter()
+        .filter_map(|a| a.meta.icon.as_deref())
+        .filter(|u| u.starts_with("https://"))
+        .collect();
+    let urls: Vec<&str> = urls.into_iter().collect();
+    let dir = out.join("icons");
+    let mut icons = Icons::new();
+    if urls.is_empty() || std::fs::create_dir_all(&dir).is_err() {
+        return icons;
+    }
+    for chunk in urls.chunks(8) {
+        std::thread::scope(|s| {
+            let jobs: Vec<_> = chunk
+                .iter()
+                .map(|url| {
+                    let dir = &dir;
+                    s.spawn(move || {
+                        let bytes = rustyard_core::net::get_bytes(url, ICON_MAX_DOWNLOAD)
+                            .map_err(|e| eprintln!("icon {url}: {e}"))
+                            .ok()?;
+                        let Some(png) = shrink_icon(&bytes) else {
+                            eprintln!("icon {url}: not a PNG or JPEG image this can read");
+                            return None;
+                        };
+                        let name = format!("{}.png", short_hash(&png));
+                        std::fs::write(dir.join(&name), &png).ok()?;
+                        Some((url.to_string(), format!("/icons/{name}")))
+                    })
+                })
+                .collect();
+            icons.extend(jobs.into_iter().filter_map(|j| j.join().ok().flatten()));
+        });
+    }
+    println!("fetched {} of {} logos", icons.len(), urls.len());
+    icons
+}
 
 /// Text for HTML, including attribute values. Descriptions come from other
 /// people's repositories.
@@ -336,7 +442,7 @@ fn layout(title: &str, description: &str, path: &str, body: &str) -> String {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' https:; base-uri 'none'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; base-uri 'none'; form-action 'self'">
 <meta name="referrer" content="no-referrer">
 <title>{title}</title>
 <meta name="description" content="{description}">
@@ -347,8 +453,8 @@ fn layout(title: &str, description: &str, path: &str, body: &str) -> String {
 <meta property="og:url" content="{SITE}/{path}">
 <meta property="og:image" content="{SITE}/logo.png">
 <link rel="icon" href="/favicon.png">
-<link rel="stylesheet" href="/style.css">
-<script src="/site.js" defer></script>
+<link rel="stylesheet" href="{style}">
+<script src="{script}" defer></script>
 </head>
 <body>
 <header>
@@ -365,15 +471,18 @@ fn layout(title: &str, description: &str, path: &str, body: &str) -> String {
 </footer>
 </body>
 </html>
-"##
+"##,
+        style = *STYLE_URL,
+        script = *SCRIPT_URL,
     )
 }
 
-fn tile(app: &App) -> String {
-    match app.meta.icon.as_deref().filter(|u| u.starts_with("https://")) {
-        Some(url) => format!(
+/// The app's logo, from our own copy, or its first letter.
+fn tile(icons: &Icons, app: &App) -> String {
+    match app.meta.icon.as_deref().and_then(|u| icons.get(u)) {
+        Some(path) => format!(
             r#"<img class="tile" src="{}" width="44" height="44" alt="" loading="lazy">"#,
-            esc(url)
+            esc(path)
         ),
         None => {
             let letter: String = app
@@ -397,7 +506,7 @@ fn replaces(index: &Index, app: &App) -> Vec<String> {
         .collect()
 }
 
-fn card(index: &Index, app: &App) -> String {
+fn card(index: &Index, icons: &Icons, app: &App) -> String {
     let old = replaces(index, app);
     // Everything someone might type: the name, and what it replaces.
     let mut words: BTreeSet<String> = BTreeSet::from([normalize(&app.manifest.name), normalize(app.id())]);
@@ -431,7 +540,7 @@ fn card(index: &Index, app: &App) -> String {
         names = esc(&join(words)),
         olds = esc(&join(olds)),
         category = esc(app.manifest.category.as_deref().unwrap_or("")),
-        tile = tile(app),
+        tile = tile(icons, app),
         old = if old.is_empty() {
             String::new()
         } else {
@@ -443,7 +552,7 @@ fn card(index: &Index, app: &App) -> String {
     )
 }
 
-fn home(index: &Index) -> String {
+fn home(index: &Index, icons: &Icons) -> String {
     let mut apps: Vec<&App> = index.apps.iter().collect();
     apps.sort_by_key(|a| std::cmp::Reverse(a.meta.stars));
     let categories: BTreeSet<&str> = apps.iter().filter_map(|a| a.manifest.category.as_deref()).collect();
@@ -468,7 +577,7 @@ fn home(index: &Index) -> String {
     }
     body.push_str("</div></div>\n<div class=\"grid\" id=\"grid\">\n");
     for a in apps {
-        body.push_str(&card(index, a));
+        body.push_str(&card(index, icons, a));
     }
     let _ = write!(
         body,
@@ -593,14 +702,14 @@ fn buttons(app: &App) -> String {
     out
 }
 
-fn app_page(index: &Index, app: &App) -> String {
+fn app_page(index: &Index, icons: &Icons, app: &App) -> String {
     let m = &app.manifest;
     let name = esc(&m.name);
     let mut body = format!(
         r#"<p class="back"><a href="/">All applications</a></p>
 <div class="title">{}<div><h1>{name}</h1><p>{}</p></div></div>
 "#,
-        tile(app),
+        tile(icons, app),
         esc(app.description())
     );
     body.push_str(&buttons(app));
@@ -682,7 +791,7 @@ fn app_page(index: &Index, app: &App) -> String {
         };
         for (other, ..) in index.alternatives_for(inc) {
             if seen.insert(other.id()) {
-                similar.push_str(&card(index, other));
+                similar.push_str(&card(index, icons, other));
             }
         }
     }
@@ -752,6 +861,7 @@ fn app_page(index: &Index, app: &App) -> String {
 /// listed apart, after them.
 fn alternatives_page(
     index: &Index,
+    icons: &Icons,
     inc: &Incumbent,
     found: &[(&App, Relation, Option<&str>)],
     partial: &[(&App, Relation, Option<&str>)],
@@ -820,7 +930,7 @@ fn alternatives_page(
     let list = |body: &mut String, apps: &[(&App, Relation, Option<&str>)]| {
         body.push_str("<div class=\"list\">\n");
         for (app, relation, note) in apps {
-            body.push_str(&card(index, app));
+            body.push_str(&card(index, icons, app));
             let on = systems(app);
             let mut line = note.map(|n| format!(" {}", plain(n))).unwrap_or_default();
             if app.manifest.kind == Kind::Application && !on.is_empty() {
@@ -974,14 +1084,14 @@ fn get_page(index: &Index) -> String {
 }
 
 /// Every page as (path, HTML). Paths end in `/` and are empty for the front page.
-fn pages(index: &Index) -> Vec<(String, String)> {
+fn pages(index: &Index, icons: &Icons) -> Vec<(String, String)> {
     let mut out = vec![
-        (String::new(), home(index)),
+        (String::new(), home(index, icons)),
         ("get/".into(), get_page(index)),
         ("alternatives/".into(), alternatives_index(index)),
     ];
     for app in &index.apps {
-        out.push((format!("apps/{}/", app.id()), app_page(index, app)));
+        out.push((format!("apps/{}/", app.id()), app_page(index, icons, app)));
     }
     for inc in &index.incumbents {
         let (partial, found): (Vec<_>, Vec<_>) = index
@@ -991,7 +1101,7 @@ fn pages(index: &Index) -> Vec<(String, String)> {
         if !found.is_empty() || !partial.is_empty() {
             out.push((
                 format!("alternatives/{}/", inc.id),
-                alternatives_page(index, inc, &found, &partial),
+                alternatives_page(index, icons, inc, &found, &partial),
             ));
         }
     }
@@ -1006,16 +1116,60 @@ mod tests {
     #[test]
     fn every_internal_link_has_a_page() {
         let index = Index::parse(BUNDLED.as_bytes()).unwrap();
-        let pages = pages(&index);
+        let pages = pages(&index, &Icons::new());
         let paths: BTreeSet<&str> = pages.iter().map(|(p, _)| p.as_str()).collect();
         assert_eq!(paths.len(), pages.len(), "two pages share a path");
-        for (path, html) in &pages {
-            for link in html.split("href=\"/").skip(1) {
+        let not_found = ("404.html".to_string(), not_found());
+        for (path, html) in pages.iter().chain([&not_found]) {
+            let links = html.split("href=\"/").skip(1).chain(html.split("src=\"/").skip(1));
+            for link in links {
                 let link = link.split('"').next().unwrap().split('#').next().unwrap();
-                let known = paths.contains(link) || ["style.css", "favicon.png"].contains(&link);
+                let known = paths.contains(link)
+                    || link == "favicon.png"
+                    || [&*STYLE_URL, &*SCRIPT_URL].contains(&&format!("/{link}"));
                 assert!(known, "{path} links to /{link}");
             }
+            assert!(html.contains(&format!("href=\"{}\"", *STYLE_URL)), "{path}");
         }
+        assert_eq!(*STYLE_URL, format!("/style.css?v={}", short_hash(STYLE)));
+        assert_ne!(short_hash(STYLE), short_hash(SCRIPT));
+    }
+
+    #[test]
+    fn logos_are_served_from_the_site() {
+        let index = Index::parse(BUNDLED.as_bytes()).unwrap();
+        let app = index.apps.iter().find(|a| a.meta.icon.is_some()).unwrap();
+        let url = app.meta.icon.clone().unwrap();
+        let icons = Icons::from([(url.clone(), "/icons/abc.png".to_string())]);
+        assert!(tile(&icons, app).contains(r#"src="/icons/abc.png""#));
+        // Not fetched: the letter, never the remote file.
+        assert!(tile(&Icons::new(), app).starts_with("<span class=\"tile\""));
+        for (path, html) in pages(&index, &icons) {
+            assert!(
+                !html.contains(&url) && !html.contains("<img class=\"tile\" src=\"https:"),
+                "{path}"
+            );
+            assert!(html.contains("img-src 'self';"), "{path}");
+        }
+    }
+
+    fn png(w: u32, h: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        image::DynamicImage::new_rgba8(w, h)
+            .write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn logos_are_shrunk_and_capped() {
+        let small = |bytes: &[u8]| image::load_from_memory(&shrink_icon(bytes).unwrap()).unwrap();
+        let big = small(&png(1254, 627));
+        assert_eq!((big.width(), big.height()), (88, 44));
+        let tiny = small(&png(32, 32));
+        assert_eq!((tiny.width(), tiny.height()), (32, 32));
+        assert!(shrink_icon(&png(ICON_MAX_SIDE + 1, 1)).is_none());
+        assert!(shrink_icon(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>").is_none());
     }
 
     #[test]
@@ -1025,7 +1179,7 @@ mod tests {
         for p in Platform::TARGETS {
             assert!(download(app, p).is_some(), "RustDesk for {p}");
         }
-        for (path, html) in pages(&index) {
+        for (path, html) in pages(&index, &Icons::new()) {
             assert!(
                 !html.contains("rustyard install") && !html.contains("brew install"),
                 "{path}"
@@ -1056,7 +1210,7 @@ mod tests {
         app.manifest.packages = [("winget", "A.Rg"), ("homebrew", "rg-x"), ("homebrew-cask", "rg-y")]
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .into();
-        let html = app_page(&index, index.app("ripgrep").unwrap());
+        let html = app_page(&index, &Icons::new(), index.app("ripgrep").unwrap());
         assert!(html.contains("<dt>Package managers</dt><dd>WinGet, Homebrew</dd>"));
         assert!(!html.contains("A.Rg") && !html.contains("rg-x"));
     }
@@ -1066,7 +1220,7 @@ mod tests {
         let mut index = Index::parse(BUNDLED.as_bytes()).unwrap();
         let app = index.apps.iter_mut().find(|a| a.id() == "rustdesk").unwrap();
         app.manifest.description = Some("🖥 Remote </script> desktop".into());
-        let pages = pages(&index);
+        let pages = pages(&index, &Icons::new());
         let page = |p: &str| &pages.iter().find(|(path, _)| path == p).unwrap().1;
         let rustdesk = page("apps/rustdesk/");
         assert!(rustdesk.contains("alternative written in Rust</title>"));
@@ -1090,7 +1244,7 @@ mod tests {
         let app = index.apps.iter_mut().find(|a| a.id() == "rustdesk").unwrap();
         app.meta.partial_rust = true;
         app.meta.rust_percent = 44;
-        let pages = pages(&index);
+        let pages = pages(&index, &Icons::new());
         let page = |p: &str| &pages.iter().find(|(path, _)| path == p).unwrap().1;
         let rustdesk = page("apps/rustdesk/");
         assert!(
@@ -1119,7 +1273,7 @@ mod tests {
         let mut index = Index::parse(BUNDLED.as_bytes()).unwrap();
         index.apps[0].manifest.description = Some("<script>alert(1)</script> \"x' & y".into());
         index.apps[0].meta.homepage = Some("javascript:alert(1)".into());
-        for (path, html) in pages(&index) {
+        for (path, html) in pages(&index, &Icons::new()) {
             assert!(
                 !html.contains("<script>alert") && !html.contains("javascript:"),
                 "{path}"
