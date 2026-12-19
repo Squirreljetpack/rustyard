@@ -130,8 +130,16 @@ impl Rustyard {
         let (paths, platform) = (self.paths.clone(), self.host.platform);
         watch(
             move |report| {
-                self_update::update(&release, platform, &exe, &paths, false, &mut |p| report(p))
-                    .map_err(|e| e.to_string())
+                self_update::update(
+                    &release,
+                    self_update::Edition::App,
+                    platform,
+                    &exe,
+                    &paths,
+                    false,
+                    &mut |p| report(p),
+                )
+                .map_err(|e| e.to_string())
             },
             Message::OwnProgress,
             Message::SelfUpdated,
@@ -210,7 +218,7 @@ impl Rustyard {
                 self.shown = PAGE;
                 self.detail = None;
             }
-            Message::More => self.shown = usize::MAX,
+            Message::More => self.shown = self.shown.saturating_add(PAGE),
             Message::Resized(w) => self.width = w,
             Message::AutoUpdate(id, on) => {
                 if on {
@@ -241,14 +249,18 @@ impl Rustyard {
                     ));
                 }
                 if !errors.is_empty() {
-                    parts.push(format!(
-                        "Could not prepare an automatic update: {}.",
+                    let mut text = format!(
+                        "Could not prepare an automatic update: {}",
                         errors
                             .iter()
-                            .map(|e| e.trim_end_matches('.'))
+                            .map(|e| e.trim_end().trim_end_matches('.'))
                             .collect::<Vec<_>>()
                             .join("; ")
-                    ));
+                    );
+                    if !text.ends_with(['.', '!', '?']) {
+                        text.push('.');
+                    }
+                    parts.push(text);
                 }
                 if !parts.is_empty() {
                     self.notify(parts.join(" "), !errors.is_empty());
@@ -262,6 +274,10 @@ impl Rustyard {
                 self.shown = PAGE;
                 self.detail = None;
                 self.page = Page::Discover;
+            }
+            Message::Category(c) => {
+                self.category = c;
+                self.shown = PAGE;
             }
             Message::Open(id) => {
                 self.detail = Some(id.clone());
@@ -714,7 +730,7 @@ impl Rustyard {
                     Ok(m) | Err(m) => m,
                 })
             }
-            Message::SystemTheme(mode) => self.system_dark = mode != Mode::Light,
+            Message::SystemTheme(mode) => self.system_dark = Some(mode == Mode::Dark),
             Message::Dismiss => self.notice = None,
             Message::Progress(id, p) => {
                 self.progress.insert(id, p);

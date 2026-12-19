@@ -27,7 +27,7 @@ Any open-source app where Rust is the main language, or the second largest, can 
 
 2. **Open a pull request.** CI comments on it with the file Rustyard installs on each platform and, for a [new project](#new-projects), a VirusTotal scan of those files. Read it: that is what people will get.
 
-A maintainer reviews it. Once merged, the app is on [rustyard.store](https://rustyard.store) and in the app, with a **★ Star on GitHub** button on its page.
+A maintainer reviews it. Once merged, the app is on [rustyard.store](https://rustyard.store) and in the app, with a **★ Star on GitHub** button on its page. The page also has a **Listed on Rustyard** badge to copy into the app's README.
 
 If the repository has a [funding file](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/displaying-a-sponsor-button-in-your-repository) (`.github/FUNDING.yml`, `FUNDING.yml` or `docs/FUNDING.yml`, else the one in the owner's `.github` repository), the app's page also gets a **Support** box linking to those pages. The money goes straight to the project; Rustyard never handles it. The links come only from that file, which the project's makers control, so a manifest cannot add or change them. Custom links must be https.
 
@@ -96,14 +96,25 @@ List a package only after finding it in that manager's own source (winget-pkgs, 
 
 `alternatives_to` names programs from [`registry/incumbents.toml`](registry/incumbents.toml). Add a program there if it is missing, with the command names (and for windowed programs the app menu names) that show it is installed. Give it a `maker` when the company's name isn't part of the program's (`maker = "JetBrains"` for IntelliJ IDEA), so searching for the company finds what replaces it.
 
-A plain name means a full replacement. When it replaces only part of a program, say what differs:
+A plain name means a full replacement. When it replaces only part of a program, mark it `partial` and fill in the same three things every time, so "partial" means the same on every app:
 
 ```toml
 alternatives_to = [
   "httpie",
-  { name = "curl", relation = "partial", notes = "Covers HTTP requests; curl supports many more protocols." },
+  { name = "curl", relation = "partial",
+    notes = "Covers HTTP requests. Missing: FTP, SMTP and the other protocols curl speaks. Keep curl if you script those.",
+    compared_on = "linux",
+    checked = "2026-12-18" },
 ]
 ```
+
+| Field | What to write |
+| --- | --- |
+| `notes` | What is missing compared with the program it replaces, and when people should keep that program. |
+| `compared_on` | The system you compared them on: `windows`, `macos` or `linux`. |
+| `checked` | The day you last checked the comparison, as `YYYY-MM-DD`. Update it when you check again. |
+
+CI requires all three on every partial alternative a pull request adds or changes. Older entries without them are left as they are until someone edits them. Rustyard shows "Compared on Linux, checked 2026-12-18." after the notes.
 
 Be honest. Don't claim an app is better because it is written in Rust, and say when people should keep what they have.
 

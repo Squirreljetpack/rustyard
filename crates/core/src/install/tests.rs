@@ -852,3 +852,60 @@ fn tidies_what_interrupted_installs_left() {
     assert!(running.exists() && other.exists() && recent.exists());
     fs::remove_dir_all(dir).ok();
 }
+
+#[test]
+fn an_install_error_names_the_path() {
+    let mut a = app(&[]);
+    a.meta.latest_version = Some("v1.2.0".into());
+    a.meta.assets = vec![Asset {
+        name: "tool-x86_64-unknown-linux-musl.tar.gz".into(),
+        url: "https://example.invalid/tool-x86_64-unknown-linux-musl.tar.gz".into(),
+        size: 10,
+        digest: Some(format!("sha256:{}", "c".repeat(64))),
+    }];
+    let host = host(Os::Linux, &[]);
+    let p = plan(&a, &host, &Config::default(), &[]).unwrap();
+    assert!(matches!(p.action, Action::Download { .. }));
+    // Staging is a file, so its folder cannot be made.
+    let dir = crate::archive::tests::temp_dir("error-path");
+    let mut paths = Paths::under(dir.clone());
+    paths.staging = dir.join("staging-is-a-file");
+    fs::write(&paths.staging, "not a folder").unwrap();
+    let err = execute(&p, &a, &host, &paths, false, &mut |_| {}).unwrap_err();
+    assert!(
+        err.0.contains(&paths.staging.display().to_string()),
+        "the error does not name {}: {}",
+        paths.staging.display(),
+        err.0
+    );
+}
+
+#[test]
+fn a_failed_test_here_is_a_note_and_nothing_more() {
+    use crate::compat::{Outcome, Report};
+    let mut a = packaged(&[]);
+    let h = host(Os::Linux, &[]);
+    let test = |platform, outcome| Report {
+        platform,
+        version: "v2.0.0".into(),
+        sha256: Some("c".repeat(64)),
+        outcome,
+        tested_at: "2026-12-18T10:00:00Z".into(),
+        detail: Some("tool did not start: exit code 127".into()),
+    };
+    a.meta.tested = vec![test(h.platform, Outcome::Starts)];
+    assert!(plan(&a, &h, &Config::default(), &[]).unwrap().notes.is_empty());
+
+    let elsewhere = Platform {
+        os: Os::Linux,
+        arch: Arch::Aarch64,
+    };
+    a.meta.tested = vec![test(elsewhere, Outcome::Fails)];
+    assert!(plan(&a, &h, &Config::default(), &[]).unwrap().notes.is_empty());
+
+    a.meta.tested = vec![test(h.platform, Outcome::Fails)];
+    let p = plan(&a, &h, &Config::default(), &[]).unwrap();
+    assert_eq!(p.notes.len(), 1);
+    assert!(p.notes[0].starts_with("Did not install or start in Rustyard's test on Linux x86-64"));
+    assert!(unattended(&p), "auto-update still applies");
+}
