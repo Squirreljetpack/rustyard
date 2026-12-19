@@ -273,7 +273,15 @@ fn enrich(m: Manifest, policy: &Policy) -> Result<Option<Resolved>, String> {
             .filter(|c| on_crates_io(c, owner, repo)),
     };
 
-    let funding = funding_links(owner, repo, &info.default_branch);
+    let (funding, funding_unknown) = match funding_links(owner, repo, &info.default_branch) {
+        Ok(links) => (links, false),
+        Err(e) => {
+            report.push(format!(
+                "donations: funding file not read, keeping the previous links: {e}"
+            ));
+            (Vec::new(), true)
+        }
+    };
     if !funding.is_empty() {
         let labels: Vec<&str> = funding.iter().map(|l| l.label.as_str()).collect();
         report.push(format!("donations: {}", labels.join(", ")));
@@ -328,7 +336,12 @@ fn enrich(m: Manifest, policy: &Policy) -> Result<Option<Resolved>, String> {
         },
         manifest: m,
     };
-    Ok(Some(Resolved { app, report, warn }))
+    Ok(Some(Resolved {
+        app,
+        report,
+        warn,
+        funding_unknown,
+    }))
 }
 
 /// The files of `release` that the index keeps, the systems they install on,
@@ -442,6 +455,8 @@ struct Resolved {
     report: Vec<String>,
     /// For a maintainer to look at.
     warn: Vec<String>,
+    /// The funding file could not be read, so `app.meta.funding` says nothing.
+    funding_unknown: bool,
 }
 
 #[derive(Debug, Default)]
@@ -718,18 +733,36 @@ fn with_repo_facts(prev: &App, fresh: &App) -> App {
 }
 
 /// The donation links in the repository's funding file, else in the
-/// owner's `.github` repository, where GitHub also looks. A file that
-/// cannot be read counts as none: the links are not worth failing a build.
-fn funding_links(owner: &str, repo: &str, branch: &str) -> Vec<funding::Link> {
-    let read = |repo: &str, branch: &str| {
-        funding::PATHS
-            .iter()
-            .find_map(|p| github::raw_file(owner, repo, branch, p).ok().flatten())
+/// owner's `.github` repository, where GitHub also looks. An error when the
+/// answer is unknown, not when there is no file.
+fn funding_links(owner: &str, repo: &str, branch: &str) -> rustyard_core::Result<Vec<funding::Link>> {
+    let text = funding_text(
+        |repo, branch, path| github::raw_file(owner, repo, branch, path),
+        repo,
+        branch,
+    )?;
+    Ok(text.map(|t| funding::parse(&t)).unwrap_or_default())
+}
+
+/// The funding file `read` finds first. A file that could not be read may be
+/// the one that counts, so it stops the search rather than being skipped.
+fn funding_text(
+    read: impl Fn(&str, &str, &str) -> rustyard_core::Result<Option<String>>,
+    repo: &str,
+    branch: &str,
+) -> rustyard_core::Result<Option<String>> {
+    let first = |repo: &str, branch: &str| -> rustyard_core::Result<Option<String>> {
+        for path in funding::PATHS {
+            if let Some(text) = read(repo, branch, path)? {
+                return Ok(Some(text));
+            }
+        }
+        Ok(None)
     };
-    read(repo, branch)
-        .or_else(|| (repo != ".github").then(|| read(".github", "HEAD")).flatten())
-        .map(|t| funding::parse(&t))
-        .unwrap_or_default()
+    match first(repo, branch)? {
+        None if repo != ".github" => first(".github", "HEAD"),
+        found => Ok(found),
+    }
 }
 
 /// A reused entry gets its New project label from what it already knows,
@@ -802,8 +835,13 @@ fn reconcile(
     alerts: &mut Alerts,
 ) -> Vec<App> {
     let mut apps = Vec::new();
-    for r in resolved {
+    for mut r in resolved {
         let id = r.app.manifest.id.clone();
+        if r.funding_unknown
+            && let Some(prev) = before.get(&id)
+        {
+            r.app.meta.funding.clone_from(&prev.meta.funding);
+        }
         for w in &r.warn {
             alerts.add(&id, format!("Warning: {w}"));
         }
@@ -1469,6 +1507,7 @@ mod tests {
             app,
             report: vec![],
             warn: vec![],
+            funding_unknown: false,
         }
     }
 
@@ -1629,6 +1668,52 @@ mod tests {
         assert_eq!(kept[0].meta.stars, 3);
         assert_eq!(kept[0].meta.created_at.as_deref(), Some("2026-12-01T00:00:00Z"));
         assert_eq!(kept[0].meta.funding[0].url, "https://liberapay.com/tool");
+    }
+
+    #[test]
+    fn unread_funding_keeps_the_previous_links() {
+        let mut prev = app("v1", Some(1), Some(9), &[]);
+        prev.meta.funding = funding::parse("liberapay: tool\n");
+        let before = BTreeMap::from([("tool".to_string(), prev)]);
+        let mut unread = resolved(app("v2", Some(1), Some(9), &[]));
+        unread.funding_unknown = true;
+        let kept = reconcile(vec![unread], &before, &Policy::default(), &mut Alerts::default());
+        assert_eq!(kept[0].meta.latest_version.as_deref(), Some("v2"));
+        assert_eq!(kept[0].meta.funding[0].url, "https://liberapay.com/tool");
+
+        let gone = reconcile(
+            vec![resolved(app("v2", Some(1), Some(9), &[]))],
+            &before,
+            &Policy::default(),
+            &mut Alerts::default(),
+        );
+        assert!(gone[0].meta.funding.is_empty());
+    }
+
+    #[test]
+    fn a_funding_file_that_cannot_be_read_is_not_taken_for_none() {
+        use std::cell::RefCell;
+        let asked = RefCell::new(Vec::new());
+        let read = |status: &'static str| {
+            let asked = &asked;
+            move |repo: &str, _: &str, path: &str| -> rustyard_core::Result<Option<String>> {
+                asked.borrow_mut().push(format!("{repo}/{path}"));
+                match (repo, status) {
+                    (".github", _) => Ok(Some("github: org\n".into())),
+                    (_, "404") => Ok(None),
+                    _ => Err(rustyard_core::Error::new("HTTP 429")),
+                }
+            }
+        };
+        assert!(funding_text(read("429"), "tool", "main").is_err());
+        assert_eq!(*asked.borrow(), ["tool/.github/FUNDING.yml"]);
+
+        asked.borrow_mut().clear();
+        assert_eq!(
+            funding_text(read("404"), "tool", "main").unwrap().as_deref(),
+            Some("github: org\n")
+        );
+        assert_eq!(asked.borrow().len(), funding::PATHS.len() + 1);
     }
 
     #[test]
